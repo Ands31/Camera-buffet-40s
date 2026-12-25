@@ -50,6 +50,7 @@ object VideoHelper {
 
         var videoTrackIndex = -1
         var audioTrackIndex = -1
+        var savedAudioFormat: MediaFormat? = null
 
         for (f in files) {
             val ex = MediaExtractor()
@@ -61,6 +62,7 @@ object VideoHelper {
                     videoTrackIndex = muxer.addTrack(format)
                 } else if (mime.startsWith("audio/") && audioTrackIndex == -1) {
                     audioTrackIndex = muxer.addTrack(format)
+                    savedAudioFormat = format
                 }
             }
             ex.release()
@@ -73,6 +75,12 @@ object VideoHelper {
         }
 
         muxer.start()
+
+        // Ancora a faixa de áudio em 00:00 com um quadro silencioso para o player não cortar o buffer inicial
+        if (audioTrackIndex != -1 && savedAudioFormat != null) {
+            writeSilentAudioAnchor(muxer, audioTrackIndex, savedAudioFormat)
+        }
+
         var currentOffsetUs = 0L
         val buf = ByteBuffer.allocate(1024 * 1024)
         val info = MediaCodec.BufferInfo()
@@ -82,7 +90,6 @@ object VideoHelper {
             ex.setDataSource(f.absolutePath)
             var clipDurationUs = 0L
 
-            // 1. Copia primeiro a faixa de VÍDEO do segmento (sempre começa em currentOffsetUs)
             for (i in 0 until ex.trackCount) {
                 val format = ex.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
@@ -109,7 +116,6 @@ object VideoHelper {
                 ex.unselectTrack(i)
             }
 
-            // 2. Copia a faixa de ÁUDIO se existir neste segmento
             if (audioTrackIndex != -1) {
                 for (i in 0 until ex.trackCount) {
                     val format = ex.getTrackFormat(i)
@@ -128,7 +134,7 @@ object VideoHelper {
                         info.offset = 0
                         info.size = size
                         info.flags = ex.sampleFlags
-                        info.presentationTimeUs = currentOffsetUs + relTime
+                        info.presentationTimeUs = maxOf(25000L, currentOffsetUs + relTime)
 
                         muxer.writeSampleData(audioTrackIndex, buf, info)
                         ex.advance()
@@ -145,5 +151,42 @@ object VideoHelper {
 
         muxer.stop()
         muxer.release()
+    }
+
+    private fun writeSilentAudioAnchor(muxer: MediaMuxer, trackIndex: Int, format: MediaFormat) {
+        try {
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: MediaFormat.MIMETYPE_AUDIO_AAC
+            val encoder = MediaCodec.createEncoderByType(mime)
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder.start()
+
+            val inIdx = encoder.dequeueInputBuffer(5000L)
+            if (inIdx >= 0) {
+                val inBuf = encoder.getInputBuffer(inIdx)
+                inBuf?.clear()
+                val zeros = ByteArray(minOf(2048, inBuf?.capacity() ?: 2048))
+                inBuf?.put(zeros)
+                encoder.queueInputBuffer(inIdx, 0, zeros.size, 0L, 0)
+            }
+
+            val outInfo = MediaCodec.BufferInfo()
+            var outIdx = encoder.dequeueOutputBuffer(outInfo, 5000L)
+            while (outIdx >= 0) {
+                if (outInfo.size > 0 && (outInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                    val outBuf = encoder.getOutputBuffer(outIdx)
+                    if (outBuf != null) {
+                        outInfo.presentationTimeUs = 0L
+                        muxer.writeSampleData(trackIndex, outBuf, outInfo)
+                    }
+                    encoder.releaseOutputBuffer(outIdx, false)
+                    break
+                }
+                encoder.releaseOutputBuffer(outIdx, false)
+                outIdx = encoder.dequeueOutputBuffer(outInfo, 5000L)
+            }
+
+            encoder.stop()
+            encoder.release()
+        } catch (_: Exception) {}
     }
 }
