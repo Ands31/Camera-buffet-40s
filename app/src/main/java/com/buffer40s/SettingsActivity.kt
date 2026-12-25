@@ -197,3 +197,21 @@ class SettingsActivity : AppCompatActivity() {
             .show()
     }
 }
+                    status.text = "Erro ao salvar: ${e.message}"
+                    if (running) startNextSegment(geracao)
+                }
+            }
+        }.start()
+    }
+
+    private fun startVoice() {
+        voiceManager?.stop()
+        voiceManager = VoiceManager(
+            context = this,
+            onStatus = { msg -> runOnUiThread { status.text = msg } },
+            onCommandStart = { runOnUiThread { startLongRecording() } },
+            onCommandStop = { runOnUiThread { stopAndSaveRecording() } }
+        )
+        voiceManager?.start()
+    }
+}
