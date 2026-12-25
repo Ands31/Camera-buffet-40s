@@ -9,7 +9,6 @@ import android.graphics.drawable.GradientDrawable
 import android.media.*
 import android.net.Uri
 import android.os.*
-import android.speech.*
 import android.view.Gravity
 import android.view.View
 import android.widget.*
@@ -35,9 +34,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var thumbImage: ImageView
 
     private var camera: Camera? = null
-        private var voiceManager: VoiceManager? = null
+    private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
-    private var speechRecognizer: SpeechRecognizer? = null
+    private var voiceManager: VoiceManager? = null
 
     private var front = false
     private var flashOn = false
@@ -198,9 +197,11 @@ class MainActivity : AppCompatActivity() {
         bottomBar.addView(btnFlip, FrameLayout.LayoutParams(dp(52), dp(52), Gravity.END or Gravity.CENTER_VERTICAL))
         root.addView(bottomBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
 
-                 voiceManager?.stop()
-            voiceManager = null
+        setContentView(root)
 
+        val perms = arrayOf(
+            Manifest.permission.CAMERA,
+            Manifest.permission.RECORD_AUDIO,
             Manifest.permission.POST_NOTIFICATIONS
         )
         if (perms.any { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }) {
@@ -222,11 +223,8 @@ class MainActivity : AppCompatActivity() {
             chunks.forEach { it.delete() }
             chunks.clear()
 
-            try {
-                speechRecognizer?.cancel()
-                speechRecognizer?.destroy()
-            } catch (_: Exception) {}
-            speechRecognizer = null
+            voiceManager?.stop()
+            voiceManager = null
 
             try {
                 camera?.cameraControl?.enableTorch(false)
@@ -362,6 +360,7 @@ class MainActivity : AppCompatActivity() {
         val file = File(cacheDir, "seg_${System.currentTimeMillis()}.mp4")
         val opts = FileOutputOptions.Builder(file).build()
         val rec = vc.output.prepareRecording(this, opts)
+            .withAudioEnabled()
 
         recording = rec.start(ContextCompat.getMainExecutor(this)) { e ->
             if (e is VideoRecordEvent.Finalize) {
@@ -412,6 +411,7 @@ class MainActivity : AppCompatActivity() {
         ultimoComando = System.currentTimeMillis()
 
         isCapturingLong = true
+        voiceManager?.setRecordingState(true)
         playBeep(true)
         updateRecordButtonUI()
         status.text = "● GRAVANDO (+${getBufferSeconds()}s) | Fale PARAR"
@@ -448,6 +448,7 @@ class MainActivity : AppCompatActivity() {
         val list = chunks.toList()
         chunks.clear()
         isCapturingLong = false
+        voiceManager?.setRecordingState(false)
         updateRecordButtonUI()
 
         if (list.isEmpty()) {
@@ -543,74 +544,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startVoice() {
-        runOnUiThread {
-            if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-                status.text = "Voz indisponível neste aparelho"
-                return@runOnUiThread
-            }
-            try {
-                speechRecognizer?.destroy()
-                val sr = SpeechRecognizer.createSpeechRecognizer(this)
-                speechRecognizer = sr
-
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                }
-
-                sr.setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(p: Bundle?) {
-                        if (!isCapturingLong) status.text = "🎤 Buffer ${getBufferSeconds()}s | Fale SALVAR"
-                    }
-                    override fun onResults(b: Bundle?) {
-                        check(b)
-                        restart(300L)
-                    }
-                    override fun onPartialResults(b: Bundle?) {
-                        check(b)
-                    }
-                    override fun onError(e: Int) {
-                        if (e != SpeechRecognizer.ERROR_NO_MATCH && e != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                            status.text = "🎤 Mic cód $e..."
-                        }
-                        restart(1000L)
-                    }
-                    fun check(b: Bundle?) {
-                        val lista = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return
-                        val t = lista.joinToString(" ").lowercase()
-                        val cmdIniciar = prefs().getString("comando", "salvar")?.lowercase() ?: "salvar"
-                        val cmdParar = prefs().getString("comando_parar", "parar")?.lowercase() ?: "parar"
-
-                        if (!isCapturingLong && (t.contains(cmdIniciar) || t.contains("salva") || t.contains("gravar"))) {
-                            startLongRecording()
-                        } else if (isCapturingLong && (t.contains(cmdParar) || t.contains("para") || t.contains("parou"))) {
-                            stopAndSaveRecording()
-                        }
-                    }
-                    private val restartRunnable = Runnable {
-                        try {
-                            sr.cancel()
-                            sr.startListening(intent)
-                        } catch (_: Exception) {
-                            startVoice()
-                        }
-                    }
-                    fun restart(delayMs: Long) {
-                        handler.removeCallbacks(restartRunnable)
-                        handler.postDelayed(restartRunnable, delayMs)
-                    }
-                    override fun onBeginningOfSpeech() {}
-                    override fun onRmsChanged(r: Float) {}
-                    override fun onBufferReceived(b: ByteArray?) {}
-                    override fun onEndOfSpeech() {}
-                    override fun onEvent(t: Int, p: Bundle?) {}
-                })
-                sr.startListening(intent)
-            } catch (e: Exception) {
-                status.text = "Erro voz: ${e.message}"
-            }
-        }
+        voiceManager?.stop()
+        voiceManager = VoiceManager(
+            context = this,
+            onStatus = { msg -> runOnUiThread { status.text = msg } },
+            onCommandStart = { runOnUiThread { startLongRecording() } },
+            onCommandStop = { runOnUiThread { stopAndSaveRecording() } }
+        )
+        voiceManager?.start()
     }
 }
