@@ -1,8 +1,8 @@
 package com.buffer40s
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -18,17 +18,22 @@ class VoiceManager(
 ) {
     private var speechRecognizer: SpeechRecognizer? = null
     private val handler = Handler(Looper.getMainLooper())
-    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-
     private var active = false
-    private var isRecordingLong = false
+    private var isPausedForVideo = false
 
-    fun setRecordingState(recording: Boolean) {
-        isRecordingLong = recording
+    fun setPausedForVideo(paused: Boolean) {
+        isPausedForVideo = paused
+        if (paused) {
+            handler.removeCallbacksAndMessages(null)
+            destroyRecognizer()
+        } else if (active) {
+            scheduleRestart(400L)
+        }
     }
 
     fun start() {
         active = true
+        isPausedForVideo = false
         handler.post { initAndListen() }
     }
 
@@ -36,7 +41,6 @@ class VoiceManager(
         active = false
         handler.removeCallbacksAndMessages(null)
         destroyRecognizer()
-        unmuteSystemBeep()
     }
 
     private fun destroyRecognizer() {
@@ -47,32 +51,24 @@ class VoiceManager(
         speechRecognizer = null
     }
 
-    private fun muteSystemBeep() {
-        try {
-            audioManager.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
-            audioManager.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
-        } catch (_: Exception) {}
-    }
-
-    private fun unmuteSystemBeep() {
-        try {
-            audioManager.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0)
-            audioManager.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_UNMUTE, 0)
-        } catch (_: Exception) {}
+    private fun createGoogleRecognizer(): SpeechRecognizer {
+        val googleService = ComponentName(
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.voicesearch.serviceapi.GoogleRecognitionService"
+        )
+        return try {
+            SpeechRecognizer.createSpeechRecognizer(context, googleService)
+        } catch (_: Exception) {
+            SpeechRecognizer.createSpeechRecognizer(context)
+        }
     }
 
     private fun initAndListen() {
-        if (!active) return
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            onStatus("❌ Voz indisponível neste celular")
-            return
-        }
+        if (!active || isPausedForVideo) return
 
         try {
-            muteSystemBeep()
             destroyRecognizer()
-
-            val sr = SpeechRecognizer.createSpeechRecognizer(context)
+            val sr = createGoogleRecognizer()
             speechRecognizer = sr
 
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -85,13 +81,11 @@ class VoiceManager(
             }
 
             sr.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(p: Bundle?) {
-                    handler.postDelayed({ unmuteSystemBeep() }, 250L)
-                }
+                override fun onReadyForSpeech(p: Bundle?) {}
 
                 override fun onResults(b: Bundle?) {
                     checkWords(b)
-                    scheduleRestart(250L)
+                    scheduleRestart(200L)
                 }
 
                 override fun onPartialResults(b: Bundle?) {
@@ -99,16 +93,10 @@ class VoiceManager(
                 }
 
                 override fun onError(error: Int) {
-                    unmuteSystemBeep()
-                    if (error == 11) {
-                        destroyRecognizer()
-                        scheduleRestart(1500L)
-                        return
-                    }
                     if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                        onStatus("⚠️ Mic erro $error (Fale SALVAR)")
+                        onStatus("⚠️ Mic cód $error | Fale SALVAR")
                     }
-                    scheduleRestart(600L)
+                    scheduleRestart(if (error == 11) 1500L else 500L)
                 }
 
                 override fun onBeginningOfSpeech() {}
@@ -120,9 +108,8 @@ class VoiceManager(
 
             sr.startListening(intent)
         } catch (e: Exception) {
-            unmuteSystemBeep()
-            onStatus("⚠️ Falha voz: ${e.message}")
-            scheduleRestart(1200L)
+            onStatus("⚠️ Erro voz: ${e.message}")
+            scheduleRestart(1000L)
         }
     }
 
@@ -133,16 +120,16 @@ class VoiceManager(
         val cmdIniciar = prefs.getString("comando", "salvar")?.lowercase() ?: "salvar"
         val cmdParar = prefs.getString("comando_parar", "parar")?.lowercase() ?: "parar"
 
-        if (!isRecordingLong && (texto.contains(cmdIniciar) || texto.contains("salva") || texto.contains("gravar"))) {
+        if (!isPausedForVideo && (texto.contains(cmdIniciar) || texto.contains("salva") || texto.contains("gravar"))) {
             onCommandStart()
-        } else if (isRecordingLong && (texto.contains(cmdParar) || texto.contains("para") || texto.contains("parou"))) {
+        } else if (isPausedForVideo && (texto.contains(cmdParar) || texto.contains("para") || texto.contains("parou"))) {
             onCommandStop()
         }
     }
 
     private fun scheduleRestart(delayMs: Long) {
         handler.removeCallbacksAndMessages(null)
-        if (active) {
+        if (active && !isPausedForVideo) {
             handler.postDelayed({ initAndListen() }, delayMs)
         }
     }
