@@ -1,13 +1,11 @@
 package com.buffer40s
 
+import android.annotation.SuppressLint
 import android.content.Context
-import android.content.Intent
-import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import kotlin.math.sqrt
 
 class VoiceManager(
     private val context: Context,
@@ -15,118 +13,103 @@ class VoiceManager(
     private val onCommandStart: () -> Unit,
     private val onCommandStop: () -> Unit
 ) {
-    private var speechRecognizer: SpeechRecognizer? = null
-    private val handler = Handler(Looper.getMainLooper())
-    private var active = false
-    private var isPausedForVideo = false
+    @Volatile private var active = false
+    @Volatile private var isPausedForVideo = false
+    private var workerThread: Thread? = null
 
     fun setPausedForVideo(paused: Boolean) {
         isPausedForVideo = paused
-        if (paused) {
-            handler.removeCallbacksAndMessages(null)
-            try { speechRecognizer?.cancel() } catch (_: Exception) {}
-        } else if (active) {
-            scheduleRestart(1500L)
-        }
     }
 
     fun start() {
+        if (active) return
         active = true
         isPausedForVideo = false
-        handler.post {
-            destroyRecognizer()
-            if (SpeechRecognizer.isRecognitionAvailable(context)) {
-                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
-                    setRecognitionListener(createListener())
-                }
-                listenNow()
-            } else {
-                onStatus("❌ Voz indisponível neste aparelho")
-            }
-        }
+        workerThread = Thread { listenLoop() }.apply { start() }
     }
 
     fun stop() {
         active = false
-        handler.removeCallbacksAndMessages(null)
-        destroyRecognizer()
+        workerThread?.interrupt()
+        workerThread = null
     }
 
-    private fun destroyRecognizer() {
+    @SuppressLint("MissingPermission")
+    private fun listenLoop() {
+        val sampleRate = 16000
+        val minBuf = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minBuf <= 0) {
+            onStatus("⚠️ Microfone indisponível")
+            return
+        }
+
+        val buffer = ShortArray(minBuf / 2)
+        var recorder: AudioRecord? = null
+
+        while (active) {
+            if (isPausedForVideo) {
+                try {
+                    recorder?.stop()
+                    recorder?.release()
+                } catch (_: Exception) {}
+                recorder = null
+                try { Thread.sleep(200) } catch (_: InterruptedException) { break }
+                continue
+            }
+
+            try {
+                if (recorder == null) {
+                    recorder = AudioRecord(
+                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        minBuf * 2
+                    )
+                    if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                        recorder.release()
+                        recorder = null
+                        Thread.sleep(500)
+                        continue
+                    }
+                    recorder.startRecording()
+                }
+
+                val read = recorder.read(buffer, 0, buffer.size)
+                if (read > 0 && !isPausedForVideo) {
+                    var sum = 0.0
+                    for (i in 0 until read) {
+                        val s = buffer[i].toDouble()
+                        sum += s * s
+                    }
+                    val rms = sqrt(sum / read)
+
+                    // Sensibilidade: 100% = dispara mais fácil (limiar 1800), 0% = exige voz bem alta (limiar 9500)
+                    val sens = context.getSharedPreferences("config", Context.MODE_PRIVATE)
+                        .getInt("sensibilidade", 50)
+                    val threshold = 9500.0 - (sens * 77.0)
+
+                    if (rms > threshold) {
+                        onCommandStart()
+                        Thread.sleep(1500)
+                    }
+                }
+            } catch (_: InterruptedException) {
+                break
+            } catch (_: Exception) {
+                try { recorder?.release() } catch (_: Exception) {}
+                recorder = null
+                try { Thread.sleep(500) } catch (_: InterruptedException) { break }
+            }
+        }
+
         try {
-            speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
+            recorder?.stop()
+            recorder?.release()
         } catch (_: Exception) {}
-        speechRecognizer = null
-    }
-
-    private fun listenNow() {
-        if (!active || isPausedForVideo) return
-        val sr = speechRecognizer ?: return
-
-        try {
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            }
-            sr.startListening(intent)
-        } catch (_: Exception) {
-            scheduleRestart(3000L)
-        }
-    }
-
-    private fun createListener() = object : RecognitionListener {
-        override fun onReadyForSpeech(p: Bundle?) {}
-
-        override fun onResults(b: Bundle?) {
-            checkWords(b)
-            scheduleRestart(1500L)
-        }
-
-        override fun onPartialResults(b: Bundle?) {
-            checkWords(b)
-        }
-
-        override fun onError(error: Int) {
-            if (error == 10) {
-                destroyRecognizer()
-                handler.postDelayed({ if (active && !isPausedForVideo) start() }, 8000L)
-                return
-            }
-            if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                onStatus("⚠️ Mic cód $error | Fale SALVAR")
-            }
-            scheduleRestart(2000L)
-        }
-
-        override fun onBeginningOfSpeech() {}
-        override fun onRmsChanged(rmsdB: Float) {}
-        override fun onBufferReceived(buffer: ByteArray?) {}
-        override fun onEndOfSpeech() {}
-        override fun onEvent(eventType: Int, params: Bundle?) {}
-    }
-
-    private fun checkWords(b: Bundle?) {
-        val lista = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return
-        val texto = lista.joinToString(" ").lowercase()
-        val prefs = context.getSharedPreferences("config", Context.MODE_PRIVATE)
-        val cmdIniciar = prefs.getString("comando", "salvar")?.lowercase() ?: "salvar"
-        val cmdParar = prefs.getString("comando_parar", "parar")?.lowercase() ?: "parar"
-
-        if (!isPausedForVideo && (texto.contains(cmdIniciar) || texto.contains("salva") || texto.contains("gravar"))) {
-            onCommandStart()
-        } else if (isPausedForVideo && (texto.contains(cmdParar) || texto.contains("para") || texto.contains("parou"))) {
-            onCommandStop()
-        }
-    }
-
-    private fun scheduleRestart(delayMs: Long) {
-        handler.removeCallbacksAndMessages(null)
-        if (active && !isPausedForVideo) {
-            handler.postDelayed({ listenNow() }, delayMs)
-        }
     }
 }
