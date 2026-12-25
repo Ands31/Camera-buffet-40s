@@ -14,10 +14,18 @@ class BufferService : Service() {
             val channel = NotificationChannel(channelId, "Buffer 40s", NotificationManager.IMPORTANCE_LOW)
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
+        val comando = getSharedPreferences("config", MODE_PRIVATE)
+            .getString("comando", "salvar")?.uppercase() ?: "SALVAR"
+        val abrirApp = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE
+        )
         val notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("Buffer 40s ativo")
-            .setContentText("Fale SALVAR para guardar os últimos 40 segundos")
+            .setContentText("Fale $comando para guardar os últimos 40 segundos")
             .setSmallIcon(android.R.drawable.presence_video_online)
+            .setContentIntent(abrirApp)
             .setOngoing(true)
             .build()
         if (Build.VERSION.SDK_INT >= 34) {
