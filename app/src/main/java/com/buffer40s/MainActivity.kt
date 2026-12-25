@@ -1,7 +1,9 @@
 package com.buffer40s
+
 import android.Manifest
 import android.content.*
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.media.*
@@ -29,10 +31,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnRecord: FrameLayout
     private lateinit var recordInner: View
     private lateinit var btnFlash: TextView
+    private lateinit var thumbContainer: FrameLayout
+    private lateinit var thumbImage: ImageView
 
     private var camera: Camera? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
+    private var speechRecognizer: SpeechRecognizer? = null
 
     private var front = false
     private var flashOn = false
@@ -43,6 +48,7 @@ class MainActivity : AppCompatActivity() {
     private var isCapturingLong = false
     private var geracao = 0
     private var ultimoComando = 0L
+    private var lastSavedUri: Uri? = null
 
     private fun prefs() = getSharedPreferences("config", MODE_PRIVATE)
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -111,6 +117,28 @@ class MainActivity : AppCompatActivity() {
         val bottomBar = FrameLayout(this).apply {
             setPadding(dp(24), dp(16), dp(24), dp(36))
         }
+        thumbContainer = FrameLayout(this).apply {
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                setColor(0xAA000000.toInt())
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(2), Color.WHITE)
+            }
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            setOnClickListener { openLastVideo() }
+        }
+        thumbImage = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+        }
+        val playBadge = TextView(this).apply {
+            text = "▶"
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setShadowLayer(4f, 0f, 0f, Color.BLACK)
+        }
+        thumbContainer.addView(thumbImage, FrameLayout.LayoutParams(-1, -1))
+        thumbContainer.addView(playBadge, FrameLayout.LayoutParams(-1, -1))
 
         btnRecord = FrameLayout(this).apply {
             background = GradientDrawable().apply {
@@ -125,6 +153,7 @@ class MainActivity : AppCompatActivity() {
         recordInner = View(this)
         btnRecord.addView(recordInner, FrameLayout.LayoutParams(dp(58), dp(58), Gravity.CENTER))
         updateRecordButtonUI()
+
         val btnFlip = TextView(this).apply {
             text = "↻"
             textSize = 24f
@@ -148,6 +177,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        bottomBar.addView(thumbContainer, FrameLayout.LayoutParams(dp(54), dp(54), Gravity.START or Gravity.CENTER_VERTICAL))
         bottomBar.addView(btnRecord, FrameLayout.LayoutParams(dp(74), dp(74), Gravity.CENTER))
         bottomBar.addView(btnFlip, FrameLayout.LayoutParams(dp(52), dp(52), Gravity.END or Gravity.CENTER_VERTICAL))
         root.addView(bottomBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
@@ -163,6 +193,19 @@ class MainActivity : AppCompatActivity() {
             ActivityCompat.requestPermissions(this, perms, 1)
         } else {
             startAll()
+        }
+    }
+
+    private fun openLastVideo() {
+        val uri = lastSavedUri ?: return
+        try {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "video/mp4")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(intent)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Não foi possível abrir o player: ${e.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -235,7 +278,6 @@ class MainActivity : AppCompatActivity() {
         running = false
         isCapturingLong = false
         updateRecordButtonUI()
-        handler.removeCallbacksAndMessages(null)
         try { recording?.stop() } catch (_: Exception) {}
         recording = null
         chunks.forEach { it.delete() }
@@ -259,7 +301,7 @@ class MainActivity : AppCompatActivity() {
                 if (flashOn && camera?.cameraInfo?.hasFlashUnit() == true) {
                     camera?.cameraControl?.enableTorch(true)
                 }
-                status.text = "Buffer ${getBufferSeconds()}s ativo"
+                status.text = "🎤 Buffer ${getBufferSeconds()}s | Fale SALVAR"
                 running = true
                 handler.postDelayed({ if (minhaGeracao == geracao) startNextSegment(minhaGeracao) }, 500)
             } catch (e: Exception) {
@@ -272,10 +314,7 @@ class MainActivity : AppCompatActivity() {
         val vc = videoCapture ?: return
         val file = File(cacheDir, "seg_${System.currentTimeMillis()}.mp4")
         val opts = FileOutputOptions.Builder(file).build()
-        var rec = vc.output.prepareRecording(this, opts)
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            rec = rec.withAudioEnabled()
-        }
+        val rec = vc.output.prepareRecording(this, opts)
 
         recording = rec.start(ContextCompat.getMainExecutor(this)) { e ->
             if (e is VideoRecordEvent.Finalize) {
@@ -294,7 +333,7 @@ class MainActivity : AppCompatActivity() {
                         chunks.removeFirst().delete()
                     }
                     val guardado = minOf(getBufferSeconds(), chunks.size * 10)
-                    status.text = "Buffer: ${guardado}s prontos"
+                    status.text = "🎤 Buffer: ${guardado}s | Fale SALVAR"
                     if (running) startNextSegment(minhaGeracao)
                 }
             }
@@ -307,14 +346,28 @@ class MainActivity : AppCompatActivity() {
         }, 10000L)
     }
 
+    private fun playBeep(isStart: Boolean) {
+        try {
+            val tone = ToneGenerator(AudioManager.STREAM_ALARM, 100)
+            if (isStart) {
+                tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 300)
+                handler.postDelayed({ tone.release() }, 400)
+            } else {
+                tone.startTone(ToneGenerator.TONE_CDMA_CONFIRM, 450)
+                handler.postDelayed({ tone.release() }, 550)
+            }
+        } catch (_: Exception) {}
+    }
+
     private fun startLongRecording() {
         if (isCapturingLong || !running) return
         if (System.currentTimeMillis() - ultimoComando < 1500) return
         ultimoComando = System.currentTimeMillis()
 
         isCapturingLong = true
+        playBeep(true)
         updateRecordButtonUI()
-        status.text = "● GRAVANDO (+${getBufferSeconds()}s)..."
+        status.text = "● GRAVANDO (+${getBufferSeconds()}s) | Fale PARAR"
         Toast.makeText(this, "Gravando! Fale PARAR ou toque no botão para salvar", Toast.LENGTH_SHORT).show()
     }
 
@@ -323,11 +376,24 @@ class MainActivity : AppCompatActivity() {
         if (System.currentTimeMillis() - ultimoComando < 1500) return
         ultimoComando = System.currentTimeMillis()
 
+        playBeep(false)
         status.text = "Finalizando vídeo..."
         try {
             recording?.stop()
         } catch (_: Exception) {
             finalizeAndExportVideo()
+        }
+    }
+
+    private fun generateThumbnail(file: File): Bitmap? {
+        return try {
+            val retriever = MediaMetadataRetriever()
+            retriever.setDataSource(file.absolutePath)
+            val bmp = retriever.getFrameAtTime(1000000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            retriever.release()
+            bmp
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -346,10 +412,13 @@ class MainActivity : AppCompatActivity() {
         status.text = "Salvando vídeo..."
         Thread {
             try {
-                val nome = "buffer_${System.currentTimeMillis()}.mp4"
+                val nome = "pescador_${System.currentTimeMillis()}.mp4"
                 val out = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), nome)
                 merge(list, out)
                 list.forEach { it.delete() }
+
+                val thumbBmp = generateThumbnail(out)
+                var finalUri: Uri? = null
 
                 val pasta = prefs().getString("pasta", null)
                 if (pasta != null) {
@@ -359,10 +428,20 @@ class MainActivity : AppCompatActivity() {
                         contentResolver.openOutputStream(novo.uri)?.use { o ->
                             out.inputStream().use { it.copyTo(o) }
                         }
+                        finalUri = novo.uri
                     }
                 }
+                if (finalUri == null) {
+                    finalUri = Uri.fromFile(out)
+                }
+                lastSavedUri = finalUri
+
                 runOnUiThread {
-                    status.text = "Salvo: $nome"
+                    if (thumbBmp != null) {
+                        thumbImage.setImageBitmap(thumbBmp)
+                        thumbContainer.visibility = View.VISIBLE
+                    }
+                    status.text = "Salvo! Toque na miniatura para ver"
                     Toast.makeText(this, "Vídeo salvo com sucesso!", Toast.LENGTH_LONG).show()
                     if (running) startNextSegment(geracao)
                 }
@@ -417,40 +496,74 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startVoice() {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) return
-        val sr = SpeechRecognizer.createSpeechRecognizer(this)
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-        }
-        sr.setRecognitionListener(object : RecognitionListener {
-            override fun onResults(b: Bundle?) { check(b); restart() }
-            override fun onPartialResults(b: Bundle?) {
-                if (prefs().getInt("sensibilidade", 50) >= 50) check(b)
+        runOnUiThread {
+            if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                status.text = "Voz indisponível neste aparelho"
+                return@runOnUiThread
             }
-            override fun onError(e: Int) { restart() }
-            fun check(b: Bundle?) {
-                val t = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.joinToString(" ")?.lowercase() ?: return
-                val cmdIniciar = prefs().getString("comando", "salvar")?.lowercase() ?: "salvar"
-                val cmdParar = prefs().getString("comando_parar", "parar")?.lowercase() ?: "parar"
+            try {
+                speechRecognizer?.destroy()
+                val sr = SpeechRecognizer.createSpeechRecognizer(this)
+                speechRecognizer = sr
 
-                if (!isCapturingLong && cmdIniciar.isNotBlank() && t.contains(cmdIniciar)) {
-                    startLongRecording()
-                } else if (isCapturingLong && cmdParar.isNotBlank() && t.contains(cmdParar)) {
-                    stopAndSaveRecording()
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                 }
+
+                sr.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(p: Bundle?) {
+                        if (!isCapturingLong) status.text = "🎤 Buffer ${getBufferSeconds()}s | Fale SALVAR"
+                    }
+                    override fun onResults(b: Bundle?) {
+                        check(b)
+                        restart(300L)
+                    }
+                    override fun onPartialResults(b: Bundle?) {
+                        check(b)
+                    }
+                    override fun onError(e: Int) {
+                        if (e != SpeechRecognizer.ERROR_NO_MATCH && e != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                            status.text = "🎤 Mic cód $e..."
+                        }
+                        restart(1000L)
+                    }
+                    fun check(b: Bundle?) {
+                        val lista = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return
+                        val t = lista.joinToString(" ").lowercase()
+                        val cmdIniciar = prefs().getString("comando", "salvar")?.lowercase() ?: "salvar"
+                        val cmdParar = prefs().getString("comando_parar", "parar")?.lowercase() ?: "parar"
+
+                        if (!isCapturingLong && (t.contains(cmdIniciar) || t.contains("salva") || t.contains("gravar"))) {
+                            startLongRecording()
+                        } else if (isCapturingLong && (t.contains(cmdParar) || t.contains("para") || t.contains("parou"))) {
+                            stopAndSaveRecording()
+                        }
+                    }
+                    private val restartRunnable = Runnable {
+                        try {
+                            sr.cancel()
+                            sr.startListening(intent)
+                        } catch (_: Exception) {
+                            startVoice()
+                        }
+                    }
+                    fun restart(delayMs: Long) {
+                        handler.removeCallbacks(restartRunnable)
+                        handler.postDelayed(restartRunnable, delayMs)
+                    }
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(r: Float) {}
+                    override fun onBufferReceived(b: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onEvent(t: Int, p: Bundle?) {}
+                })
+                sr.startListening(intent)
+            } catch (e: Exception) {
+                status.text = "Erro voz: ${e.message}"
             }
-            fun restart() {
-                handler.postDelayed({ try { sr.startListening(intent) } catch (_: Exception) {} }, 800)
-            }
-            override fun onReadyForSpeech(p: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(r: Float) {}
-            override fun onBufferReceived(b: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-            override fun onEvent(t: Int, p: Bundle?) {}
-        })
-        try { sr.startListening(intent) } catch (_: Exception) {}
+        }
     }
 }
