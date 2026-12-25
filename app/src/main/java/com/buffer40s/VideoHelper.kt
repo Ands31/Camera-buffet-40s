@@ -78,7 +78,8 @@ object VideoHelper {
         muxer.start()
 
         var currentVideoOffsetUs = 0L
-        var currentAudioOffsetUs = 0L
+        var lastVideoPtsUs = -1L
+        var lastAudioPtsUs = -1L
         val buf = ByteBuffer.allocate(1024 * 1024)
         val info = MediaCodec.BufferInfo()
 
@@ -86,10 +87,8 @@ object VideoHelper {
             val ex = MediaExtractor()
             ex.setDataSource(f.absolutePath)
             var clipVideoDurationUs = 0L
-            var clipAudioDurationUs = 0L
             var hasAudioInClip = false
 
-            // 1. Escreve a faixa de VÍDEO do segmento
             for (i in 0 until ex.trackCount) {
                 val format = ex.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
@@ -104,19 +103,22 @@ object VideoHelper {
                     if (baseTimeUs == -1L) baseTimeUs = sampleTime
                     val relTime = maxOf(0L, sampleTime - baseTimeUs)
 
+                    val pts = maxOf(lastVideoPtsUs + 1000L, currentVideoOffsetUs + relTime)
+                    lastVideoPtsUs = pts
+
                     info.offset = 0
                     info.size = size
                     info.flags = ex.sampleFlags
-                    info.presentationTimeUs = currentVideoOffsetUs + relTime
+                    info.presentationTimeUs = pts
                     if (relTime > clipVideoDurationUs) clipVideoDurationUs = relTime
 
+                    buf.position(0)
+                    buf.limit(size)
                     muxer.writeSampleData(videoTrackIndex, buf, info)
                     ex.advance()
                 }
                 ex.unselectTrack(i)
             }
-
-            // 2. Escreve o ÁUDIO do segmento (ou gera silêncio AAC real na mesma duração do vídeo)
             if (audioTrackIndex != -1 && savedAudioFormat != null) {
                 for (i in 0 until ex.trackCount) {
                     val format = ex.getTrackFormat(i)
@@ -133,12 +135,16 @@ object VideoHelper {
                         if (baseTimeUs == -1L) baseTimeUs = sampleTime
                         val relTime = maxOf(0L, sampleTime - baseTimeUs)
 
+                        val pts = maxOf(lastAudioPtsUs + 1000L, currentVideoOffsetUs + relTime)
+                        lastAudioPtsUs = pts
+
                         info.offset = 0
                         info.size = size
-                        info.flags = ex.sampleFlags
-                        info.presentationTimeUs = currentAudioOffsetUs + relTime
-                        if (relTime > clipAudioDurationUs) clipAudioDurationUs = relTime
+                        info.flags = 0
+                        info.presentationTimeUs = pts
 
+                        buf.position(0)
+                        buf.limit(size)
                         muxer.writeSampleData(audioTrackIndex, buf, info)
                         ex.advance()
                     }
@@ -147,10 +153,14 @@ object VideoHelper {
 
                 if (!hasAudioInClip && clipVideoDurationUs > 0L) {
                     val targetDurationUs = clipVideoDurationUs + 33333L
-                    encodeRealSilence(muxer, audioTrackIndex, savedAudioFormat, currentAudioOffsetUs, targetDurationUs)
-                    currentAudioOffsetUs += targetDurationUs
-                } else if (hasAudioInClip) {
-                    currentAudioOffsetUs += clipAudioDurationUs + 21333L
+                    lastAudioPtsUs = encodeRealSilence(
+                        muxer,
+                        audioTrackIndex,
+                        savedAudioFormat,
+                        currentVideoOffsetUs,
+                        targetDurationUs,
+                        lastAudioPtsUs
+                    )
                 }
             }
 
@@ -169,8 +179,10 @@ object VideoHelper {
         trackIndex: Int,
         sourceFormat: MediaFormat,
         startOffsetUs: Long,
-        durationUs: Long
-    ) {
+        durationUs: Long,
+        initialLastPtsUs: Long
+    ): Long {
+        var lastPts = initialLastPtsUs
         val sampleRate = if (sourceFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
             sourceFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
         } else 44100
@@ -181,7 +193,6 @@ object VideoHelper {
             sourceFormat.getInteger(MediaFormat.KEY_BIT_RATE)
         } else 96000
 
-        // Cria um formato AAC limpo (sem csd-0 de decodificador) para o encoder aceitar sem erro
         val cleanFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channelCount).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
             setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
@@ -198,6 +209,7 @@ object VideoHelper {
         var inputDone = false
         var outputDone = false
         val outInfo = MediaCodec.BufferInfo()
+        val writeInfo = MediaCodec.BufferInfo()
 
         while (!outputDone) {
             if (!inputDone) {
@@ -230,8 +242,18 @@ object VideoHelper {
                 if (outInfo.size > 0 && (outInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                     val outBuf = encoder.getOutputBuffer(outIdx)
                     if (outBuf != null) {
-                        outInfo.presentationTimeUs = startOffsetUs + outInfo.presentationTimeUs
-                        muxer.writeSampleData(trackIndex, outBuf, outInfo)
+                        val pts = maxOf(lastPts + 1000L, startOffsetUs + outInfo.presentationTimeUs)
+                        lastPts = pts
+
+                        outBuf.position(outInfo.offset)
+                        outBuf.limit(outInfo.offset + outInfo.size)
+
+                        writeInfo.offset = outInfo.offset
+                        writeInfo.size = outInfo.size
+                        writeInfo.flags = 0
+                        writeInfo.presentationTimeUs = pts
+
+                        muxer.writeSampleData(trackIndex, outBuf, writeInfo)
                     }
                 }
                 encoder.releaseOutputBuffer(outIdx, false)
@@ -240,5 +262,6 @@ object VideoHelper {
 
         encoder.stop()
         encoder.release()
+        return lastPts
     }
 }
