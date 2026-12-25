@@ -76,12 +76,8 @@ object VideoHelper {
 
         muxer.start()
 
-        // Ancora a faixa de áudio em 00:00 com um quadro silencioso para o player não cortar o buffer inicial
-        if (audioTrackIndex != -1 && savedAudioFormat != null) {
-            writeSilentAudioAnchor(muxer, audioTrackIndex, savedAudioFormat)
-        }
-
         var currentOffsetUs = 0L
+        var lastAudioEndUs = 0L
         val buf = ByteBuffer.allocate(1024 * 1024)
         val info = MediaCodec.BufferInfo()
 
@@ -89,7 +85,9 @@ object VideoHelper {
             val ex = MediaExtractor()
             ex.setDataSource(f.absolutePath)
             var clipDurationUs = 0L
+            var hasAudioInClip = false
 
+            // 1. Copia a faixa de VÍDEO do segmento
             for (i in 0 until ex.trackCount) {
                 val format = ex.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
@@ -116,11 +114,24 @@ object VideoHelper {
                 ex.unselectTrack(i)
             }
 
-            if (audioTrackIndex != -1) {
+            // 2. Copia a faixa de ÁUDIO se existir neste segmento
+            if (audioTrackIndex != -1 && savedAudioFormat != null) {
                 for (i in 0 until ex.trackCount) {
                     val format = ex.getTrackFormat(i)
                     val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
                     if (!mime.startsWith("audio/")) continue
+
+                    hasAudioInClip = true
+                    // Preenche com silêncio contínuo todo o tempo do buffer antes deste clipe com áudio
+                    if (currentOffsetUs > lastAudioEndUs) {
+                        lastAudioEndUs = fillSilentAudioRange(
+                            muxer,
+                            audioTrackIndex,
+                            savedAudioFormat,
+                            lastAudioEndUs,
+                            currentOffsetUs
+                        )
+                    }
 
                     ex.selectTrack(i)
                     var baseTimeUs = -1L
@@ -134,7 +145,9 @@ object VideoHelper {
                         info.offset = 0
                         info.size = size
                         info.flags = ex.sampleFlags
-                        info.presentationTimeUs = maxOf(25000L, currentOffsetUs + relTime)
+                        val pts = maxOf(lastAudioEndUs, currentOffsetUs + relTime)
+                        info.presentationTimeUs = pts
+                        lastAudioEndUs = pts + 21333L
 
                         muxer.writeSampleData(audioTrackIndex, buf, info)
                         ex.advance()
@@ -153,40 +166,77 @@ object VideoHelper {
         muxer.release()
     }
 
-    private fun writeSilentAudioAnchor(muxer: MediaMuxer, trackIndex: Int, format: MediaFormat) {
+    private fun fillSilentAudioRange(
+        muxer: MediaMuxer,
+        trackIndex: Int,
+        format: MediaFormat,
+        startUs: Long,
+        endUs: Long
+    ): Long {
+        var currentPts = startUs
         try {
             val mime = format.getString(MediaFormat.KEY_MIME) ?: MediaFormat.MIMETYPE_AUDIO_AAC
+            val sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            } else 44100
+            val channelCount = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            } else 1
+
+            // Duração exata de 1 frame AAC (1024 amostras) em microssegundos
+            val frameDurationUs = (1024L * 1_000_000L) / sampleRate
+            val bytesPerFrame = 1024 * 2 * channelCount
+
             val encoder = MediaCodec.createEncoderByType(mime)
             encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             encoder.start()
 
-            val inIdx = encoder.dequeueInputBuffer(5000L)
+            // Gera 1 pacote silencioso codificado em AAC e reutiliza ao longo do intervalo
+            var silentPacket: ByteArray? = null
+            val inIdx = encoder.dequeueInputBuffer(10000L)
             if (inIdx >= 0) {
                 val inBuf = encoder.getInputBuffer(inIdx)
                 inBuf?.clear()
-                val zeros = ByteArray(minOf(2048, inBuf?.capacity() ?: 2048))
-                inBuf?.put(zeros)
-                encoder.queueInputBuffer(inIdx, 0, zeros.size, 0L, 0)
+                val size = minOf(bytesPerFrame, inBuf?.capacity() ?: bytesPerFrame)
+                inBuf?.put(ByteArray(size))
+                encoder.queueInputBuffer(inIdx, 0, size, 0L, 0)
             }
 
             val outInfo = MediaCodec.BufferInfo()
-            var outIdx = encoder.dequeueOutputBuffer(outInfo, 5000L)
+            var outIdx = encoder.dequeueOutputBuffer(outInfo, 10000L)
             while (outIdx >= 0) {
                 if (outInfo.size > 0 && (outInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                     val outBuf = encoder.getOutputBuffer(outIdx)
                     if (outBuf != null) {
-                        outInfo.presentationTimeUs = 0L
-                        muxer.writeSampleData(trackIndex, outBuf, outInfo)
+                        val arr = ByteArray(outInfo.size)
+                        outBuf.position(outInfo.offset)
+                        outBuf.get(arr)
+                        silentPacket = arr
                     }
                     encoder.releaseOutputBuffer(outIdx, false)
                     break
                 }
                 encoder.releaseOutputBuffer(outIdx, false)
-                outIdx = encoder.dequeueOutputBuffer(outInfo, 5000L)
+                outIdx = encoder.dequeueOutputBuffer(outInfo, 10000L)
             }
 
             encoder.stop()
             encoder.release()
+
+            if (silentPacket != null) {
+                val packetBuf = ByteBuffer.wrap(silentPacket)
+                val writeInfo = MediaCodec.BufferInfo()
+                while (currentPts < endUs) {
+                    packetBuf.position(0)
+                    writeInfo.offset = 0
+                    writeInfo.size = silentPacket.size
+                    writeInfo.flags = MediaCodec.BUFFER_FLAG_SYNC_FRAME
+                    writeInfo.presentationTimeUs = currentPts
+                    muxer.writeSampleData(trackIndex, packetBuf, writeInfo)
+                    currentPts += frameDurationUs
+                }
+            }
         } catch (_: Exception) {}
+        return currentPts
     }
 }
