@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.*
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.*
@@ -21,7 +22,6 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
-import java.nio.ByteBuffer
 import java.util.*
 
 class MainActivity : AppCompatActivity() {
@@ -32,6 +32,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnFlash: TextView
     private lateinit var thumbContainer: FrameLayout
     private lateinit var thumbImage: ImageView
+    private lateinit var hibernationOverlay: FrameLayout
 
     private var camera: Camera? = null
     private var videoCapture: VideoCapture<Recorder>? = null
@@ -47,6 +48,7 @@ class MainActivity : AppCompatActivity() {
     private var isCapturingLong = false
     private var geracao = 0
     private var ultimoComando = 0L
+    private var ultimoToqueHibernacao = 0L
     private var lastSavedUri: Uri? = null
 
     private fun prefs() = getSharedPreferences("config", MODE_PRIVATE)
@@ -54,6 +56,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         front = prefs().getBoolean("frontal", false)
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
@@ -65,14 +68,14 @@ class MainActivity : AppCompatActivity() {
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(24), dp(16), dp(12))
+            setPadding(dp(12), dp(24), dp(12), dp(12))
         }
 
         btnFlash = TextView(this).apply {
             text = "⚡ OFF"
             setTextColor(Color.WHITE)
-            textSize = 14f
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            textSize = 13f
+            setPadding(dp(10), dp(8), dp(10), dp(8))
             background = GradientDrawable().apply {
                 setColor(0x66000000)
                 cornerRadius = dp(20).toFloat()
@@ -83,20 +86,31 @@ class MainActivity : AppCompatActivity() {
         status = TextView(this).apply {
             text = "Iniciando..."
             setTextColor(Color.WHITE)
-            textSize = 13f
+            textSize = 12f
             gravity = Gravity.CENTER
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
             background = GradientDrawable().apply {
                 setColor(0x66000000)
                 cornerRadius = dp(20).toFloat()
             }
         }
+        val btnHibernar = TextView(this).apply {
+            text = "🌙"
+            setTextColor(Color.WHITE)
+            textSize = 18f
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = GradientDrawable().apply {
+                setColor(0x66000000)
+                cornerRadius = dp(20).toFloat()
+            }
+            setOnClickListener { ativarHibernacao(true) }
+        }
 
         val btnConfig = TextView(this).apply {
             text = "⚙"
             setTextColor(Color.WHITE)
-            textSize = 20f
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            textSize = 18f
+            setPadding(dp(10), dp(6), dp(10), dp(6))
             background = GradientDrawable().apply {
                 setColor(0x66000000)
                 cornerRadius = dp(20).toFloat()
@@ -109,8 +123,8 @@ class MainActivity : AppCompatActivity() {
         val btnFechar = TextView(this).apply {
             text = "✕"
             setTextColor(Color.WHITE)
-            textSize = 18f
-            setPadding(dp(14), dp(7), dp(14), dp(7))
+            textSize = 17f
+            setPadding(dp(12), dp(7), dp(12), dp(7))
             background = GradientDrawable().apply {
                 setColor(0xAA991B1B.toInt())
                 cornerRadius = dp(20).toFloat()
@@ -122,11 +136,14 @@ class MainActivity : AppCompatActivity() {
 
         topBar.addView(btnFlash)
         topBar.addView(status, LinearLayout.LayoutParams(0, -2, 1f).apply {
-            marginStart = dp(8); marginEnd = dp(8)
+            marginStart = dp(6); marginEnd = dp(6)
         })
-        topBar.addView(btnConfig)
+        topBar.addView(btnHibernar)
+        topBar.addView(btnConfig, LinearLayout.LayoutParams(-2, -2).apply {
+            marginStart = dp(6)
+        })
         topBar.addView(btnFechar, LinearLayout.LayoutParams(-2, -2).apply {
-            marginStart = dp(8)
+            marginStart = dp(6)
         })
         root.addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
@@ -155,6 +172,7 @@ class MainActivity : AppCompatActivity() {
         }
         thumbContainer.addView(thumbImage, FrameLayout.LayoutParams(-1, -1))
         thumbContainer.addView(playBadge, FrameLayout.LayoutParams(-1, -1))
+
         btnRecord = FrameLayout(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -168,7 +186,6 @@ class MainActivity : AppCompatActivity() {
         recordInner = View(this)
         btnRecord.addView(recordInner, FrameLayout.LayoutParams(dp(58), dp(58), Gravity.CENTER))
         updateRecordButtonUI()
-
         val btnFlip = TextView(this).apply {
             text = "↻"
             textSize = 24f
@@ -197,6 +214,29 @@ class MainActivity : AppCompatActivity() {
         bottomBar.addView(btnFlip, FrameLayout.LayoutParams(dp(52), dp(52), Gravity.END or Gravity.CENTER_VERTICAL))
         root.addView(bottomBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
 
+        hibernationOverlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                val agora = System.currentTimeMillis()
+                if (agora - ultimoToqueHibernacao < 450) {
+                    ativarHibernacao(false)
+                } else {
+                    ultimoToqueHibernacao = agora
+                }
+            }
+        }
+        val avisoHibernacao = TextView(this).apply {
+            text = "🌙 Modo Economia Ativo\nCâmera e voz funcionando\n\nToque 2x na tela para voltar"
+            setTextColor(0xFF444444.toInt())
+            textSize = 14f
+            gravity = Gravity.CENTER
+        }
+        hibernationOverlay.addView(avisoHibernacao, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        root.addView(hibernationOverlay, FrameLayout.LayoutParams(-1, -1))
+
         setContentView(root)
 
         val perms = arrayOf(
@@ -209,6 +249,13 @@ class MainActivity : AppCompatActivity() {
         } else {
             startAll()
         }
+    }
+
+    private fun ativarHibernacao(ativar: Boolean) {
+        hibernationOverlay.visibility = if (ativar) View.VISIBLE else View.GONE
+        val lp = window.attributes
+        lp.screenBrightness = if (ativar) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        window.attributes = lp
     }
 
     private fun encerrarAplicativoCompletamente() {
@@ -317,7 +364,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun getBufferSeconds(): Int = prefs().getInt("buffer_segundos", 40)
-
     private fun startCamera() {
         val minhaGeracao = ++geracao
         running = false
@@ -354,7 +400,8 @@ class MainActivity : AppCompatActivity() {
             }
         }, ContextCompat.getMainExecutor(this))
     }
-      private fun startNextSegment(minhaGeracao: Int) {
+
+    private fun startNextSegment(minhaGeracao: Int) {
         if (!running || minhaGeracao != geracao) return
         val vc = videoCapture ?: return
         vc.targetRotation = VideoHelper.getDisplayRotation(this)
@@ -395,8 +442,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun playBeep(isStart: Boolean) {
+        val vol = prefs().getInt("volume_bip", 80)
+        if (vol <= 0) return
         try {
-            val tone = ToneGenerator(AudioManager.STREAM_ALARM, 100)
+            val tone = ToneGenerator(AudioManager.STREAM_ALARM, vol)
             if (isStart) {
                 tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 300)
                 handler.postDelayed({ tone.release() }, 400)
@@ -515,5 +564,3 @@ class MainActivity : AppCompatActivity() {
         voiceManager?.start()
     }
 }
-
-    
