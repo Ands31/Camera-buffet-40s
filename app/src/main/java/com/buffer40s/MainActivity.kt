@@ -354,9 +354,11 @@ class MainActivity : AppCompatActivity() {
             }
         }, ContextCompat.getMainExecutor(this))
     }
-    private fun startNextSegment(minhaGeracao: Int) {
+      private fun startNextSegment(minhaGeracao: Int) {
         if (!running || minhaGeracao != geracao) return
         val vc = videoCapture ?: return
+        vc.targetRotation = VideoHelper.getDisplayRotation(this)
+
         val file = File(cacheDir, "seg_${System.currentTimeMillis()}.mp4")
         val opts = FileOutputOptions.Builder(file).build()
         val rec = vc.output.prepareRecording(this, opts)
@@ -462,7 +464,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 val nome = "pescador_${System.currentTimeMillis()}.mp4"
                 val out = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), nome)
-                merge(list, out)
+                VideoHelper.mergeVideos(list, out)
                 list.forEach { it.delete() }
 
                 val thumbBmp = generateThumbnail(out)
@@ -502,47 +504,6 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    private fun merge(files: List<File>, out: File) {
-        val muxer = MediaMuxer(out.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        val trackMap = mutableMapOf<Int, Int>()
-        var started = false
-        var offsetUs = 0L
-
-        for (f in files) {
-            val ex = MediaExtractor()
-            ex.setDataSource(f.absolutePath)
-            if (!started) {
-                for (i in 0 until ex.trackCount) {
-                    trackMap[i] = muxer.addTrack(ex.getTrackFormat(i))
-                }
-                muxer.start()
-                started = true
-            }
-            var maxPts = 0L
-            for (i in 0 until ex.trackCount) {
-                ex.selectTrack(i)
-                val buf = ByteBuffer.allocate(1024 * 1024)
-                val info = MediaCodec.BufferInfo()
-                while (true) {
-                    val size = ex.readSampleData(buf, 0)
-                    if (size < 0) break
-                    info.offset = 0
-                    info.size = size
-                    info.flags = ex.sampleFlags
-                    info.presentationTimeUs = offsetUs + ex.sampleTime
-                    if (ex.sampleTime > maxPts) maxPts = ex.sampleTime
-                    muxer.writeSampleData(trackMap[i]!!, buf, info)
-                    ex.advance()
-                }
-                ex.unselectTrack(i)
-            }
-            offsetUs += maxPts + 33333L
-            ex.release()
-        }
-        muxer.stop()
-        muxer.release()
-    }
-
     private fun startVoice() {
         voiceManager?.stop()
         voiceManager = VoiceManager(
@@ -554,3 +515,5 @@ class MainActivity : AppCompatActivity() {
         voiceManager?.start()
     }
 }
+
+    
