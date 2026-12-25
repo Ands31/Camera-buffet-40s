@@ -51,7 +51,6 @@ object VideoHelper {
         var videoTrackIndex = -1
         var audioTrackIndex = -1
 
-        // Descobre os formatos de vídeo e áudio disponíveis nos arquivos
         for (f in files) {
             val ex = MediaExtractor()
             ex.setDataSource(f.absolutePath)
@@ -81,7 +80,7 @@ object VideoHelper {
         for (f in files) {
             val ex = MediaExtractor()
             ex.setDataSource(f.absolutePath)
-            var maxPts = 0L
+            var maxDurationUs = 0L
 
             for (i in 0 until ex.trackCount) {
                 val format = ex.getTrackFormat(i)
@@ -94,20 +93,28 @@ object VideoHelper {
                 if (targetTrack == -1) continue
 
                 ex.selectTrack(i)
+                var baseTimeUs = -1L
+
                 while (true) {
                     val size = ex.readSampleData(buf, 0)
                     if (size < 0) break
+
+                    val sampleTime = ex.sampleTime
+                    if (baseTimeUs == -1L) baseTimeUs = sampleTime
+                    val normalizedTime = maxOf(0L, sampleTime - baseTimeUs)
+
                     info.offset = 0
                     info.size = size
                     info.flags = ex.sampleFlags
-                    info.presentationTimeUs = offsetUs + ex.sampleTime
-                    if (ex.sampleTime > maxPts) maxPts = ex.sampleTime
+                    info.presentationTimeUs = offsetUs + normalizedTime
+
+                    if (normalizedTime > maxDurationUs) maxDurationUs = normalizedTime
                     muxer.writeSampleData(targetTrack, buf, info)
                     ex.advance()
                 }
                 ex.unselectTrack(i)
             }
-            offsetUs += maxPts + 33333L
+            offsetUs += maxDurationUs + 33333L
             ex.release()
         }
 
