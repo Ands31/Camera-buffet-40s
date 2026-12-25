@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://android.com">
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
@@ -10,9 +10,10 @@
     <uses-feature android:name="android.hardware.camera.any"/>
 
     <application
-        android:label="Buffer 40s"
+        android:label="Câmera do Pescador"
+        android:icon="@drawable/ic_launcher_pescador"
+        android:roundIcon="@drawable/ic_launcher_pescador"
         android:theme="@style/Theme.AppCompat.NoActionBar">
-
         <activity
             android:name=".MainActivity"
             android:exported="true">
