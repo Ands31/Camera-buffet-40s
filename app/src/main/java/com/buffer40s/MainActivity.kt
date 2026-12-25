@@ -35,7 +35,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var thumbImage: ImageView
 
     private var camera: Camera? = null
-    private var videoCapture: VideoCapture<Recorder>? = null
+        private var voiceManager: VoiceManager? = null
     private var recording: Recording? = null
     private var speechRecognizer: SpeechRecognizer? = null
 
@@ -198,11 +198,9 @@ class MainActivity : AppCompatActivity() {
         bottomBar.addView(btnFlip, FrameLayout.LayoutParams(dp(52), dp(52), Gravity.END or Gravity.CENTER_VERTICAL))
         root.addView(bottomBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
 
-        setContentView(root)
+                 voiceManager?.stop()
+            voiceManager = null
 
-        val perms = arrayOf(
-            Manifest.permission.CAMERA,
-            Manifest.permission.RECORD_AUDIO,
             Manifest.permission.POST_NOTIFICATIONS
         )
         if (perms.any { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }) {
