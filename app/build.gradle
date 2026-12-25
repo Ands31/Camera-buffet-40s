@@ -57,7 +57,7 @@ tasks.register('downloadVoskModel') {
             if (!zipFile.exists()) {
                                        new URI("https", "alphacephei.com", "/vosk/models/vosk-model-small-pt-0.3.zip", null).toURL().withInputStream { i ->
          
-                new URL(baseUrl).withInputStream { i ->
+                
 
                     zipFile.withOutputStream { it << i }
                 }
