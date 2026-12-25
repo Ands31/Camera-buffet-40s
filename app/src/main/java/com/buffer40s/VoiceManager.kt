@@ -60,7 +60,7 @@ class VoiceManager(
     private fun initAndListen() {
         if (!active) return
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            onStatus("Voz indisponível neste aparelho")
+            onStatus("❌ Voz indisponível neste celular")
             return
         }
 
@@ -73,8 +73,9 @@ class VoiceManager(
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
             }
 
             sr.setRecognitionListener(object : RecognitionListener {
@@ -84,7 +85,7 @@ class VoiceManager(
 
                 override fun onResults(b: Bundle?) {
                     checkWords(b)
-                    scheduleRestart(300L)
+                    scheduleRestart(250L)
                 }
 
                 override fun onPartialResults(b: Bundle?) {
@@ -93,7 +94,10 @@ class VoiceManager(
 
                 override fun onError(error: Int) {
                     unmuteSystemBeep()
-                    scheduleRestart(800L)
+                    if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        onStatus("⚠️ Mic erro $error (Fale SALVAR)")
+                    }
+                    scheduleRestart(600L)
                 }
 
                 override fun onBeginningOfSpeech() {}
@@ -104,8 +108,9 @@ class VoiceManager(
             })
 
             sr.startListening(intent)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             unmuteSystemBeep()
+            onStatus("⚠️ Falha voz: ${e.message}")
             scheduleRestart(1000L)
         }
     }
