@@ -35,12 +35,16 @@ class VoiceManager(
     fun stop() {
         active = false
         handler.removeCallbacksAndMessages(null)
+        destroyRecognizer()
+        unmuteSystemBeep()
+    }
+
+    private fun destroyRecognizer() {
         try {
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
         } catch (_: Exception) {}
         speechRecognizer = null
-        unmuteSystemBeep()
     }
 
     private fun muteSystemBeep() {
@@ -66,13 +70,15 @@ class VoiceManager(
 
         try {
             muteSystemBeep()
-            speechRecognizer?.destroy()
+            destroyRecognizer()
+
             val sr = SpeechRecognizer.createSpeechRecognizer(context)
             speechRecognizer = sr
 
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
@@ -94,6 +100,11 @@ class VoiceManager(
 
                 override fun onError(error: Int) {
                     unmuteSystemBeep()
+                    if (error == 11) {
+                        destroyRecognizer()
+                        scheduleRestart(1500L)
+                        return
+                    }
                     if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                         onStatus("⚠️ Mic erro $error (Fale SALVAR)")
                     }
@@ -111,7 +122,7 @@ class VoiceManager(
         } catch (e: Exception) {
             unmuteSystemBeep()
             onStatus("⚠️ Falha voz: ${e.message}")
-            scheduleRestart(1000L)
+            scheduleRestart(1200L)
         }
     }
 
