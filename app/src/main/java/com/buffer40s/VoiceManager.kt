@@ -1,6 +1,5 @@
 package com.buffer40s
 
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -25,7 +24,7 @@ class VoiceManager(
         isPausedForVideo = paused
         if (paused) {
             handler.removeCallbacksAndMessages(null)
-            destroyRecognizer()
+            try { speechRecognizer?.cancel() } catch (_: Exception) {}
         } else if (active) {
             scheduleRestart(1500L)
         }
@@ -34,7 +33,17 @@ class VoiceManager(
     fun start() {
         active = true
         isPausedForVideo = false
-        handler.post { initAndListen() }
+        handler.post {
+            destroyRecognizer()
+            if (SpeechRecognizer.isRecognitionAvailable(context)) {
+                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
+                    setRecognitionListener(createListener())
+                }
+                listenNow()
+            } else {
+                onStatus("❌ Voz indisponível neste aparelho")
+            }
+        }
     }
 
     fun stop() {
@@ -51,75 +60,53 @@ class VoiceManager(
         speechRecognizer = null
     }
 
-    private fun createGoogleRecognizer(): SpeechRecognizer {
-        val googleService = ComponentName(
-            "com.google.android.googlequicksearchbox",
-            "com.google.android.voicesearch.serviceapi.GoogleRecognitionService"
-        )
-        return try {
-            SpeechRecognizer.createSpeechRecognizer(context, googleService)
-        } catch (_: Exception) {
-            SpeechRecognizer.createSpeechRecognizer(context)
-        }
-    }
-
-    private fun initAndListen() {
+    private fun listenNow() {
         if (!active || isPausedForVideo) return
+        val sr = speechRecognizer ?: return
 
         try {
-            destroyRecognizer()
-            val sr = createGoogleRecognizer()
-            speechRecognizer = sr
-
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                // Mantém o microfone ouvindo por mais tempo antes de reiniciar (evita erro 10)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 10000L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 10000L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 15000L)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             }
-
-            sr.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(p: Bundle?) {}
-
-                override fun onResults(b: Bundle?) {
-                    checkWords(b)
-                    scheduleRestart(2000L)
-                }
-
-                override fun onPartialResults(b: Bundle?) {
-                    checkWords(b)
-                }
-
-                override fun onError(error: Int) {
-                    val delay = when (error) {
-                        10 -> 10000L // Aguarda 10s se o sistema pedir pausa (ERROR_TOO_MANY_REQUESTS)
-                        11 -> 3000L
-                        else -> 2500L
-                    }
-                    if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                        onStatus("⚠️ Mic cód $error | Aguardando...")
-                    }
-                    scheduleRestart(delay)
-                }
-
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
-
             sr.startListening(intent)
-        } catch (e: Exception) {
-            onStatus("⚠️ Erro voz: ${e.message}")
+        } catch (_: Exception) {
             scheduleRestart(3000L)
         }
+    }
+
+    private fun createListener() = object : RecognitionListener {
+        override fun onReadyForSpeech(p: Bundle?) {}
+
+        override fun onResults(b: Bundle?) {
+            checkWords(b)
+            scheduleRestart(1500L)
+        }
+
+        override fun onPartialResults(b: Bundle?) {
+            checkWords(b)
+        }
+
+        override fun onError(error: Int) {
+            if (error == 10) {
+                destroyRecognizer()
+                handler.postDelayed({ if (active && !isPausedForVideo) start() }, 8000L)
+                return
+            }
+            if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                onStatus("⚠️ Mic cód $error | Fale SALVAR")
+            }
+            scheduleRestart(2000L)
+        }
+
+        override fun onBeginningOfSpeech() {}
+        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
     private fun checkWords(b: Bundle?) {
@@ -139,7 +126,7 @@ class VoiceManager(
     private fun scheduleRestart(delayMs: Long) {
         handler.removeCallbacksAndMessages(null)
         if (active && !isPausedForVideo) {
-            handler.postDelayed({ initAndListen() }, delayMs)
+            handler.postDelayed({ listenNow() }, delayMs)
         }
     }
 }
