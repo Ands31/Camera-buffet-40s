@@ -428,7 +428,8 @@ class MainActivity : AppCompatActivity() {
                         finalizeAndExportVideo()
                     }
                 } else {
-                    val maxChunks = Math.max(1, Math.ceil(getBufferSeconds() / 10.0).toInt())
+                                        val maxChunks = Math.max(1, Math.ceil(getBufferSeconds() / 10.0).toInt()) + 1
+
                     while (chunks.size > maxChunks) {
                         chunks.removeFirst().delete()
                     }
