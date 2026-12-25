@@ -377,7 +377,31 @@ class MainActivity : AppCompatActivity() {
 
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
-                private fun startNextSegment(minhaGeracao: Int) {
+            if (minhaGeracao != geracao) return@addListener
+            val provider = future.get()
+            val prev = Preview.Builder().build().also { it.setSurfaceProvider(preview.surfaceProvider) }
+            val recorder = Recorder.Builder()
+                .setQualitySelector(QualitySelector.from(getSelectedQuality(), FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
+                .build()
+            videoCapture = VideoCapture.withOutput(recorder)
+            val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+
+            try {
+                provider.unbindAll()
+                camera = provider.bindToLifecycle(this, selector, prev, videoCapture)
+                if (flashOn && camera?.cameraInfo?.hasFlashUnit() == true) {
+                    camera?.cameraControl?.enableTorch(true)
+                }
+                status.text = "🎤 Buffer ${getBufferSeconds()}s | Fale SALVAR"
+                running = true
+                handler.postDelayed({ if (minhaGeracao == geracao) startNextSegment(minhaGeracao) }, 500)
+            } catch (e: Exception) {
+                status.text = "Erro câmera: ${e.message}"
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun startNextSegment(minhaGeracao: Int) {
         if (!running || minhaGeracao != geracao) return
         val vc = videoCapture ?: return
         vc.targetRotation = VideoHelper.getDisplayRotation(this)
@@ -385,8 +409,6 @@ class MainActivity : AppCompatActivity() {
         val file = File(cacheDir, "seg_${System.currentTimeMillis()}.mp4")
         val opts = FileOutputOptions.Builder(file).build()
 
-        // No modo buffer (espera), grava SEM áudio para não fazer bip e deixar o microfone livre para voz.
-        // Na gravação longa (fisgada), ativa o áudio ambiente (.withAudioEnabled()).
         val pendingRec = vc.output.prepareRecording(this, opts)
         val rec = if (isCapturingLong) pendingRec.withAudioEnabled() else pendingRec
 
@@ -400,7 +422,6 @@ class MainActivity : AppCompatActivity() {
                     chunks.addLast(file)
                 }
                 if (isCapturingLong) {
-                    // Se ainda não iniciou o trecho longo com áudio, inicia agora!
                     if (recording == null) {
                         startNextSegment(minhaGeracao)
                     } else {
@@ -448,14 +469,12 @@ class MainActivity : AppCompatActivity() {
         ultimoComando = System.currentTimeMillis()
 
         isCapturingLong = true
-        // Libera o microfone do reconhecimento de voz para gravar o áudio ambiente no vídeo
         voiceManager?.setPausedForVideo(true)
         playBeep(true)
         updateRecordButtonUI()
         status.text = "● GRAVANDO (+${getBufferSeconds()}s) | Toque p/ PARAR"
         Toast.makeText(this, "Gravando com áudio! Toque no botão para salvar", Toast.LENGTH_SHORT).show()
 
-        // Fecha o segmento mudo atual para iniciar imediatamente o segmento longo COM ÁUDIO
         val currentRec = recording
         recording = null
         try {
@@ -560,5 +579,3 @@ class MainActivity : AppCompatActivity() {
         voiceManager?.start()
     }
 }
-
-        
