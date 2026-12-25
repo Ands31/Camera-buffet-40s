@@ -1,5 +1,6 @@
 package com.buffer40s
 
+import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
 import android.widget.*
@@ -30,6 +31,12 @@ class SettingsActivity : AppCompatActivity() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 48, 48, 48)
+        }
+
+        // Botão de Tutorial Rápido no topo
+        val btnTutorial = Button(this).apply {
+            text = "📖 Como usar o app (Tutorial)"
+            setOnClickListener { mostrarTutorial() }
         }
 
         // 1. Tempo de Buffer (10s, 25s, 40s)
@@ -80,8 +87,23 @@ class SettingsActivity : AppCompatActivity() {
             )
             setSelection(if (prefs.getBoolean("frontal", false)) 1 else 0)
         }
+        // 5. Volume do Bip de confirmação
+        val volumeBip = SeekBar(this).apply {
+            max = 100
+            progress = prefs.getInt("volume_bip", 80)
+        }
+        val labelVolumeBip = TextView(this).apply {
+            text = "Volume do bip de aviso: ${volumeBip.progress}%"
+        }
+        volumeBip.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) {
+                labelVolumeBip.text = "Volume do bip de aviso: $p%"
+            }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
 
-        // 5. Sensibilidade
+        // 6. Sensibilidade
         val sensibilidade = SeekBar(this).apply {
             max = 100
             progress = prefs.getInt("sensibilidade", 50)
@@ -97,7 +119,7 @@ class SettingsActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(s: SeekBar?) {}
         })
 
-        // 6. Pasta de destino
+        // 7. Pasta de destino
         val pastaAtual = TextView(this).apply {
             text = "Pasta: ${prefs.getString("pasta", "Padrão do app")}"
             setPadding(0, 16, 0, 8)
@@ -107,7 +129,7 @@ class SettingsActivity : AppCompatActivity() {
             setOnClickListener { escolherPasta.launch(null) }
         }
 
-        // 7. Botão Salvar
+        // 8. Botão Salvar
         val btnSalvar = Button(this).apply {
             text = "Salvar Configurações"
             setOnClickListener {
@@ -117,6 +139,7 @@ class SettingsActivity : AppCompatActivity() {
                     .putString("comando", comandoIniciar.text.toString().trim().lowercase())
                     .putString("comando_parar", comandoParar.text.toString().trim().lowercase())
                     .putBoolean("frontal", camera.selectedItemPosition == 1)
+                    .putInt("volume_bip", volumeBip.progress)
                     .putInt("sensibilidade", sensibilidade.progress)
                     .apply()
                 Toast.makeText(
@@ -128,6 +151,7 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
+        layout.addView(btnTutorial)
         layout.addView(TextView(this).apply { text = "Tempo de Buffer (pré-gravação)" })
         layout.addView(spinnerBuffer)
         layout.addView(TextView(this).apply { text = "Qualidade da Imagem" })
@@ -138,6 +162,8 @@ class SettingsActivity : AppCompatActivity() {
         layout.addView(comandoParar)
         layout.addView(TextView(this).apply { text = "Câmera padrão" })
         layout.addView(camera)
+        layout.addView(labelVolumeBip)
+        layout.addView(volumeBip)
         layout.addView(labelSens)
         layout.addView(sensibilidade)
         layout.addView(pastaAtual)
@@ -146,5 +172,28 @@ class SettingsActivity : AppCompatActivity() {
 
         scroll.addView(layout)
         setContentView(scroll)
+    }
+
+    private fun mostrarTutorial() {
+        val texto = """
+            1. COMO FUNCIONA O BUFFER
+            O app mantém os últimos segundos (até 40s) sempre prontos na memória temporária, apagando os antigos automaticamente sem lotar seu celular.
+
+            2. GRAVANDO A FISGADA
+            • Por voz: Fale "SALVAR" (ou sua palavra configurada). Você ouvirá um bip e o vídeo incluirá os 40s anteriores + o que acontecer dali em diante.
+            • Para encerrar: Fale "PARAR" ou toque no quadrado vermelho.
+
+            3. ECONOMIA DE BATERIA (🌙)
+            Toque no botão 🌙 no topo para escurecer a tela. A câmera e o microfone continuam ativos! Dê um DUPLO TOQUE na tela preta para voltar.
+
+            4. FECHAR COMPLETAMENTE (✕)
+            Toque no botão ✕ vermelho no topo para desligar câmera, microfone e encerrar o app sem gastar bateria em segundo plano.
+        """.trimIndent()
+
+        AlertDialog.Builder(this)
+            .setTitle("Tutorial - Câmera do Pescador")
+            .setMessage(texto)
+            .setPositiveButton("Entendi", null)
+            .show()
     }
 }
