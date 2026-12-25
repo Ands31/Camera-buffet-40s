@@ -2,6 +2,7 @@ package com.buffer40s
 
 import android.content.Context
 import android.media.MediaCodec
+import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -115,7 +116,7 @@ object VideoHelper {
                 ex.unselectTrack(i)
             }
 
-            // 2. Escreve o ÁUDIO do segmento (ou gera silêncio AAC real na mesma duração exata do vídeo)
+            // 2. Escreve o ÁUDIO do segmento (ou gera silêncio AAC real na mesma duração do vídeo)
             if (audioTrackIndex != -1 && savedAudioFormat != null) {
                 for (i in 0 until ex.trackCount) {
                     val format = ex.getTrackFormat(i)
@@ -166,71 +167,78 @@ object VideoHelper {
     private fun encodeRealSilence(
         muxer: MediaMuxer,
         trackIndex: Int,
-        format: MediaFormat,
+        sourceFormat: MediaFormat,
         startOffsetUs: Long,
         durationUs: Long
     ) {
-        try {
-            val mime = format.getString(MediaFormat.KEY_MIME) ?: MediaFormat.MIMETYPE_AUDIO_AAC
-            val sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            } else 44100
-            val channelCount = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-            } else 1
+        val sampleRate = if (sourceFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+            sourceFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        } else 44100
+        val channelCount = if (sourceFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+            sourceFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        } else 1
+        val bitRate = if (sourceFormat.containsKey(MediaFormat.KEY_BIT_RATE)) {
+            sourceFormat.getInteger(MediaFormat.KEY_BIT_RATE)
+        } else 96000
 
-            val encoder = MediaCodec.createEncoderByType(mime)
-            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            encoder.start()
+        // Cria um formato AAC limpo (sem csd-0 de decodificador) para o encoder aceitar sem erro
+        val cleanFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channelCount).apply {
+            setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+        }
 
-            val bytesPerSecond = sampleRate * channelCount * 2L
-            val totalBytesToFeed = (durationUs * bytesPerSecond) / 1_000_000L
-            var bytesFed = 0L
-            var inputDone = false
-            var outputDone = false
-            val outInfo = MediaCodec.BufferInfo()
+        val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+        encoder.configure(cleanFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        encoder.start()
 
-            while (!outputDone) {
-                if (!inputDone) {
-                    val inIdx = encoder.dequeueInputBuffer(5000L)
-                    if (inIdx >= 0) {
-                        val inBuf = encoder.getInputBuffer(inIdx)
-                        if (inBuf != null) {
-                            inBuf.clear()
-                            val remaining = totalBytesToFeed - bytesFed
-                            if (remaining <= 0L) {
-                                val ptsUs = (bytesFed * 1_000_000L) / bytesPerSecond
-                                encoder.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                                inputDone = true
-                            } else {
-                                val chunk = minOf(remaining, inBuf.capacity().toLong()).toInt()
-                                inBuf.put(ByteArray(chunk))
-                                val ptsUs = (bytesFed * 1_000_000L) / bytesPerSecond
-                                encoder.queueInputBuffer(inIdx, 0, chunk, ptsUs, 0)
-                                bytesFed += chunk
-                            }
+        val bytesPerSecond = sampleRate * channelCount * 2L
+        val totalBytesToFeed = (durationUs * bytesPerSecond) / 1_000_000L
+        var bytesFed = 0L
+        var inputDone = false
+        var outputDone = false
+        val outInfo = MediaCodec.BufferInfo()
+
+        while (!outputDone) {
+            if (!inputDone) {
+                val inIdx = encoder.dequeueInputBuffer(5000L)
+                if (inIdx >= 0) {
+                    val inBuf = encoder.getInputBuffer(inIdx)
+                    if (inBuf != null) {
+                        inBuf.clear()
+                        val remaining = totalBytesToFeed - bytesFed
+                        if (remaining <= 0L) {
+                            val ptsUs = (bytesFed * 1_000_000L) / bytesPerSecond
+                            encoder.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            val chunk = minOf(remaining, inBuf.capacity().toLong()).toInt()
+                            inBuf.put(ByteArray(chunk))
+                            val ptsUs = (bytesFed * 1_000_000L) / bytesPerSecond
+                            encoder.queueInputBuffer(inIdx, 0, chunk, ptsUs, 0)
+                            bytesFed += chunk
                         }
                     }
-                }
-
-                val outIdx = encoder.dequeueOutputBuffer(outInfo, 5000L)
-                if (outIdx >= 0) {
-                    if ((outInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                        outputDone = true
-                    }
-                    if (outInfo.size > 0 && (outInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
-                        val outBuf = encoder.getOutputBuffer(outIdx)
-                        if (outBuf != null) {
-                            outInfo.presentationTimeUs = startOffsetUs + outInfo.presentationTimeUs
-                            muxer.writeSampleData(trackIndex, outBuf, outInfo)
-                        }
-                    }
-                    encoder.releaseOutputBuffer(outIdx, false)
                 }
             }
 
-            encoder.stop()
-            encoder.release()
-        } catch (_: Exception) {}
+            val outIdx = encoder.dequeueOutputBuffer(outInfo, 5000L)
+            if (outIdx >= 0) {
+                if ((outInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                    outputDone = true
+                }
+                if (outInfo.size > 0 && (outInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                    val outBuf = encoder.getOutputBuffer(outIdx)
+                    if (outBuf != null) {
+                        outInfo.presentationTimeUs = startOffsetUs + outInfo.presentationTimeUs
+                        muxer.writeSampleData(trackIndex, outBuf, outInfo)
+                    }
+                }
+                encoder.releaseOutputBuffer(outIdx, false)
+            }
+        }
+
+        encoder.stop()
+        encoder.release()
     }
 }
