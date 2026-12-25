@@ -1,115 +1,128 @@
 package com.buffer40s
 
-import android.annotation.SuppressLint
 import android.content.Context
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
-import kotlin.math.sqrt
+import org.json.JSONObject
+import org.vosk.Model
+import org.vosk.Recognizer
+import org.vosk.android.RecognitionListener
+import org.vosk.android.SpeechService
+import org.vosk.android.StorageService
 
 class VoiceManager(
     private val context: Context,
     private val onStatus: (String) -> Unit,
     private val onCommandStart: () -> Unit,
     private val onCommandStop: () -> Unit
-) {
-    @Volatile private var active = false
-    @Volatile private var isPausedForVideo = false
-    private var workerThread: Thread? = null
+) : RecognitionListener {
+
+    private var model: Model? = null
+    private var speechService: SpeechService? = null
+    private var active = false
+    private var isRecordingLong = false
 
     fun setPausedForVideo(paused: Boolean) {
-        isPausedForVideo = paused
+        isRecordingLong = paused
     }
 
     fun start() {
         if (active) return
         active = true
-        isPausedForVideo = false
-        workerThread = Thread { listenLoop() }.apply { start() }
+        onStatus("⏳ Carregando voz offline...")
+
+        StorageService.unpack(
+            context,
+            "model-pt",
+            "model",
+            { unpackedModel ->
+                if (!active) {
+                    unpackedModel.close()
+                    return@unpack
+                }
+                model = unpackedModel
+                iniciarEscuta()
+            },
+            { exception ->
+                onStatus("⚠️ Erro modelo voz: ${exception.message}")
+            }
+        )
+    }
+
+    private fun iniciarEscuta() {
+        val m = model ?: return
+        try {
+            val prefs = context.getSharedPreferences("config", Context.MODE_PRIVATE)
+            val cmdIniciar = prefs.getString("comando", "salvar")?.trim()?.lowercase() ?: "salvar"
+            val cmdParar = prefs.getString("comando_parar", "parar")?.trim()?.lowercase() ?: "parar"
+
+            val palavras = linkedSetOf("salvar", "salva", "gravar", "parar", "para", "parou", "[unk]")
+            if (cmdIniciar.isNotEmpty()) palavras.add(cmdIniciar)
+            if (cmdParar.isNotEmpty()) palavras.add(cmdParar)
+
+            val gramatica = palavras.joinToString(prefix = "[", postfix = "]") { "\"$it\"" }
+            val recognizer = Recognizer(m, 16000.0f, gramatica)
+
+            speechService = SpeechService(recognizer, 16000.0f).apply {
+                startListening(this@VoiceManager)
+            }
+            onStatus("🎤 Voz offline pronta | Fale ${cmdIniciar.uppercase()}")
+        } catch (e: Exception) {
+            onStatus("⚠️ Falha voz: ${e.message}")
+        }
     }
 
     fun stop() {
         active = false
-        workerThread?.interrupt()
-        workerThread = null
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun listenLoop() {
-        val sampleRate = 16000
-        val minBuf = AudioRecord.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        )
-        if (minBuf <= 0) {
-            onStatus("⚠️ Microfone indisponível")
-            return
-        }
-
-        val buffer = ShortArray(minBuf / 2)
-        var recorder: AudioRecord? = null
-
-        while (active) {
-            if (isPausedForVideo) {
-                try {
-                    recorder?.stop()
-                    recorder?.release()
-                } catch (_: Exception) {}
-                recorder = null
-                try { Thread.sleep(200) } catch (_: InterruptedException) { break }
-                continue
-            }
-
-            try {
-                if (recorder == null) {
-                    recorder = AudioRecord(
-                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                        sampleRate,
-                        AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        minBuf * 2
-                    )
-                    if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-                        recorder.release()
-                        recorder = null
-                        Thread.sleep(500)
-                        continue
-                    }
-                    recorder.startRecording()
-                }
-
-                val read = recorder.read(buffer, 0, buffer.size)
-                if (read > 0 && !isPausedForVideo) {
-                    var sum = 0.0
-                    for (i in 0 until read) {
-                        val s = buffer[i].toDouble()
-                        sum += s * s
-                    }
-                    val rms = sqrt(sum / read)
-
-                    // Sensibilidade: 100% = dispara mais fácil (limiar 1800), 0% = exige voz bem alta (limiar 9500)
-                    val sens = context.getSharedPreferences("config", Context.MODE_PRIVATE)
-                        .getInt("sensibilidade", 50)
-                    val threshold = 9500.0 - (sens * 77.0)
-
-                    if (rms > threshold) {
-                        onCommandStart()
-                        Thread.sleep(1500)
-                    }
-                }
-            } catch (_: InterruptedException) {
-                break
-            } catch (_: Exception) {
-                try { recorder?.release() } catch (_: Exception) {}
-                recorder = null
-                try { Thread.sleep(500) } catch (_: InterruptedException) { break }
-            }
-        }
+        try {
+            speechService?.stop()
+            speechService?.shutdown()
+        } catch (_: Exception) {}
+        speechService = null
 
         try {
-            recorder?.stop()
-            recorder?.release()
+            model?.close()
         } catch (_: Exception) {}
+        model = null
+    }
+
+    override fun onPartialResult(hypothesis: String?) {
+        processarTexto(hypothesis, "partial")
+    }
+
+    override fun onResult(hypothesis: String?) {
+        processarTexto(hypothesis, "text")
+    }
+
+    override fun onFinalResult(hypothesis: String?) {
+        processarTexto(hypothesis, "text")
+    }
+
+    private fun processarTexto(jsonStr: String?, chave: String) {
+        if (!active || jsonStr.isNullOrBlank()) return
+        try {
+            val texto = JSONObject(jsonStr).optString(chave, "").lowercase()
+            if (texto.isBlank()) return
+
+            val prefs = context.getSharedPreferences("config", Context.MODE_PRIVATE)
+            val cmdIniciar = prefs.getString("comando", "salvar")?.trim()?.lowercase() ?: "salvar"
+            val cmdParar = prefs.getString("comando_parar", "parar")?.trim()?.lowercase() ?: "parar"
+
+            if (!isRecordingLong && (texto.contains(cmdIniciar) || texto.contains("salva") || texto.contains("gravar"))) {
+                onCommandStart()
+            } else if (isRecordingLong && (texto.contains(cmdParar) || texto.contains("para") || texto.contains("parou"))) {
+                onCommandStop()
+            }
+        } catch (_: Exception) {}
+    }
+
+    override fun onError(exception: Exception?) {
+        if (active) {
+            onStatus("⚠️ Erro voz: ${exception?.message}")
+        }
+    }
+
+    override fun onTimeout() {
+        if (active) {
+            speechService?.startListening(this)
+        }
     }
 }
