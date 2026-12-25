@@ -73,48 +73,73 @@ object VideoHelper {
         }
 
         muxer.start()
-        var offsetUs = 0L
+        var currentOffsetUs = 0L
         val buf = ByteBuffer.allocate(1024 * 1024)
         val info = MediaCodec.BufferInfo()
 
         for (f in files) {
             val ex = MediaExtractor()
             ex.setDataSource(f.absolutePath)
-            var maxDurationUs = 0L
+            var clipDurationUs = 0L
 
+            // 1. Copia primeiro a faixa de VÍDEO do segmento (sempre começa em currentOffsetUs)
             for (i in 0 until ex.trackCount) {
                 val format = ex.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
-                val targetTrack = when {
-                    mime.startsWith("video/") -> videoTrackIndex
-                    mime.startsWith("audio/") -> audioTrackIndex
-                    else -> -1
-                }
-                if (targetTrack == -1) continue
+                if (!mime.startsWith("video/")) continue
 
                 ex.selectTrack(i)
                 var baseTimeUs = -1L
-
                 while (true) {
                     val size = ex.readSampleData(buf, 0)
                     if (size < 0) break
-
                     val sampleTime = ex.sampleTime
                     if (baseTimeUs == -1L) baseTimeUs = sampleTime
-                    val normalizedTime = maxOf(0L, sampleTime - baseTimeUs)
+                    val relTime = maxOf(0L, sampleTime - baseTimeUs)
 
                     info.offset = 0
                     info.size = size
                     info.flags = ex.sampleFlags
-                    info.presentationTimeUs = offsetUs + normalizedTime
+                    info.presentationTimeUs = currentOffsetUs + relTime
+                    if (relTime > clipDurationUs) clipDurationUs = relTime
 
-                    if (normalizedTime > maxDurationUs) maxDurationUs = normalizedTime
-                    muxer.writeSampleData(targetTrack, buf, info)
+                    muxer.writeSampleData(videoTrackIndex, buf, info)
                     ex.advance()
                 }
                 ex.unselectTrack(i)
             }
-            offsetUs += maxDurationUs + 33333L
+
+            // 2. Copia a faixa de ÁUDIO se existir neste segmento
+            if (audioTrackIndex != -1) {
+                for (i in 0 until ex.trackCount) {
+                    val format = ex.getTrackFormat(i)
+                    val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
+                    if (!mime.startsWith("audio/")) continue
+
+                    ex.selectTrack(i)
+                    var baseTimeUs = -1L
+                    while (true) {
+                        val size = ex.readSampleData(buf, 0)
+                        if (size < 0) break
+                        val sampleTime = ex.sampleTime
+                        if (baseTimeUs == -1L) baseTimeUs = sampleTime
+                        val relTime = maxOf(0L, sampleTime - baseTimeUs)
+
+                        info.offset = 0
+                        info.size = size
+                        info.flags = ex.sampleFlags
+                        info.presentationTimeUs = currentOffsetUs + relTime
+
+                        muxer.writeSampleData(audioTrackIndex, buf, info)
+                        ex.advance()
+                    }
+                    ex.unselectTrack(i)
+                }
+            }
+
+            if (clipDurationUs > 0L) {
+                currentOffsetUs += clipDurationUs + 33333L
+            }
             ex.release()
         }
 
