@@ -3,6 +3,7 @@ package com.buffer40s
 import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.os.Build
@@ -43,31 +44,56 @@ object VideoHelper {
     fun mergeVideos(files: List<File>, out: File) {
         if (files.isEmpty()) return
 
-        // Lê a orientação exata do primeiro segmento gravado (0, 90, 180 ou 270 graus)
         val rotationDegrees = getVideoRotationDegrees(files.first())
-
         val muxer = MediaMuxer(out.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         muxer.setOrientationHint(rotationDegrees)
 
-        val trackMap = mutableMapOf<Int, Int>()
-        var started = false
+        var videoTrackIndex = -1
+        var audioTrackIndex = -1
+
+        // Descobre os formatos de vídeo e áudio disponíveis nos arquivos
+        for (f in files) {
+            val ex = MediaExtractor()
+            ex.setDataSource(f.absolutePath)
+            for (i in 0 until ex.trackCount) {
+                val format = ex.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("video/") && videoTrackIndex == -1) {
+                    videoTrackIndex = muxer.addTrack(format)
+                } else if (mime.startsWith("audio/") && audioTrackIndex == -1) {
+                    audioTrackIndex = muxer.addTrack(format)
+                }
+            }
+            ex.release()
+            if (videoTrackIndex != -1 && audioTrackIndex != -1) break
+        }
+
+        if (videoTrackIndex == -1) {
+            muxer.release()
+            return
+        }
+
+        muxer.start()
         var offsetUs = 0L
+        val buf = ByteBuffer.allocate(1024 * 1024)
+        val info = MediaCodec.BufferInfo()
 
         for (f in files) {
             val ex = MediaExtractor()
             ex.setDataSource(f.absolutePath)
-            if (!started) {
-                for (i in 0 until ex.trackCount) {
-                    trackMap[i] = muxer.addTrack(ex.getTrackFormat(i))
-                }
-                muxer.start()
-                started = true
-            }
             var maxPts = 0L
+
             for (i in 0 until ex.trackCount) {
+                val format = ex.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
+                val targetTrack = when {
+                    mime.startsWith("video/") -> videoTrackIndex
+                    mime.startsWith("audio/") -> audioTrackIndex
+                    else -> -1
+                }
+                if (targetTrack == -1) continue
+
                 ex.selectTrack(i)
-                val buf = ByteBuffer.allocate(1024 * 1024)
-                val info = MediaCodec.BufferInfo()
                 while (true) {
                     val size = ex.readSampleData(buf, 0)
                     if (size < 0) break
@@ -76,7 +102,7 @@ object VideoHelper {
                     info.flags = ex.sampleFlags
                     info.presentationTimeUs = offsetUs + ex.sampleTime
                     if (ex.sampleTime > maxPts) maxPts = ex.sampleTime
-                    muxer.writeSampleData(trackMap[i]!!, buf, info)
+                    muxer.writeSampleData(targetTrack, buf, info)
                     ex.advance()
                 }
                 ex.unselectTrack(i)
@@ -84,6 +110,7 @@ object VideoHelper {
             offsetUs += maxPts + 33333L
             ex.release()
         }
+
         muxer.stop()
         muxer.release()
     }
