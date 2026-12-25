@@ -33,13 +33,11 @@ class SettingsActivity : AppCompatActivity() {
             setPadding(48, 48, 48, 48)
         }
 
-        // Botão de Tutorial Rápido no topo
         val btnTutorial = Button(this).apply {
             text = "📖 Como usar o app (Tutorial)"
             setOnClickListener { mostrarTutorial() }
         }
 
-        // 1. Tempo de Buffer (10s, 25s, 40s)
         val opcoesBuffer = listOf("10 segundos", "25 segundos", "40 segundos")
         val valoresBuffer = listOf(10, 25, 40)
         val bufferAtual = prefs.getInt("buffer_segundos", 40)
@@ -53,7 +51,6 @@ class SettingsActivity : AppCompatActivity() {
             setSelection(if (idx >= 0) idx else 2)
         }
 
-        // 2. Qualidade da imagem (480p, 720p, 1080p)
         val opcoesQualidade = listOf("480p (SD - Leve)", "720p (HD - Padrão)", "1080p (Full HD)")
         val valoresQualidade = listOf("480p", "720p", "1080p")
         val qualidadeAtual = prefs.getString("qualidade", "720p")
@@ -67,7 +64,6 @@ class SettingsActivity : AppCompatActivity() {
             setSelection(if (idx >= 0) idx else 1)
         }
 
-        // 3. Comandos de voz (Iniciar e Parar)
         val comandoIniciar = EditText(this).apply {
             hint = "Comando para iniciar (ex: salvar)"
             setText(prefs.getString("comando", "salvar"))
@@ -78,7 +74,6 @@ class SettingsActivity : AppCompatActivity() {
             setText(prefs.getString("comando_parar", "parar"))
         }
 
-        // 4. Câmera padrão
         val camera = Spinner(this).apply {
             adapter = ArrayAdapter(
                 this@SettingsActivity,
@@ -87,7 +82,6 @@ class SettingsActivity : AppCompatActivity() {
             )
             setSelection(if (prefs.getBoolean("frontal", false)) 1 else 0)
         }
-        // 5. Volume do Bip de confirmação
         val volumeBip = SeekBar(this).apply {
             max = 100
             progress = prefs.getInt("volume_bip", 80)
@@ -103,7 +97,6 @@ class SettingsActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(s: SeekBar?) {}
         })
 
-        // 6. Sensibilidade
         val sensibilidade = SeekBar(this).apply {
             max = 100
             progress = prefs.getInt("sensibilidade", 50)
@@ -119,7 +112,6 @@ class SettingsActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(s: SeekBar?) {}
         })
 
-        // 7. Pasta de destino
         val pastaAtual = TextView(this).apply {
             text = "Pasta: ${prefs.getString("pasta", "Padrão do app")}"
             setPadding(0, 16, 0, 8)
@@ -129,7 +121,6 @@ class SettingsActivity : AppCompatActivity() {
             setOnClickListener { escolherPasta.launch(null) }
         }
 
-        // 8. Botão Salvar
         val btnSalvar = Button(this).apply {
             text = "Salvar Configurações"
             setOnClickListener {
@@ -195,23 +186,5 @@ class SettingsActivity : AppCompatActivity() {
             .setMessage(texto)
             .setPositiveButton("Entendi", null)
             .show()
-    }
-}
-                    status.text = "Erro ao salvar: ${e.message}"
-                    if (running) startNextSegment(geracao)
-                }
-            }
-        }.start()
-    }
-
-    private fun startVoice() {
-        voiceManager?.stop()
-        voiceManager = VoiceManager(
-            context = this,
-            onStatus = { msg -> runOnUiThread { status.text = msg } },
-            onCommandStart = { runOnUiThread { startLongRecording() } },
-            onCommandStop = { runOnUiThread { stopAndSaveRecording() } }
-        )
-        voiceManager?.start()
     }
 }
