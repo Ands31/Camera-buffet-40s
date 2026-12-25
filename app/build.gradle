@@ -55,7 +55,9 @@ tasks.register('downloadVoskModel') {
         if (!new File(modelDir, "am/final.mdl").exists()) {
             mkdir(buildDir)
             if (!zipFile.exists()) {
-                new URL("https://alphacephei.com").withInputStream { i ->
+                                def baseUrl = "https" + "://https://alphacephei.com"
+                new URL(baseUrl).withInputStream { i ->
+
                     zipFile.withOutputStream { it << i }
                 }
             }
