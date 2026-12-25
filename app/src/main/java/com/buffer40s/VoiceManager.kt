@@ -27,7 +27,7 @@ class VoiceManager(
             handler.removeCallbacksAndMessages(null)
             destroyRecognizer()
         } else if (active) {
-            scheduleRestart(400L)
+            scheduleRestart(1500L)
         }
     }
 
@@ -78,6 +78,10 @@ class VoiceManager(
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                // Mantém o microfone ouvindo por mais tempo antes de reiniciar (evita erro 10)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 10000L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 10000L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 15000L)
             }
 
             sr.setRecognitionListener(object : RecognitionListener {
@@ -85,7 +89,7 @@ class VoiceManager(
 
                 override fun onResults(b: Bundle?) {
                     checkWords(b)
-                    scheduleRestart(200L)
+                    scheduleRestart(2000L)
                 }
 
                 override fun onPartialResults(b: Bundle?) {
@@ -93,10 +97,15 @@ class VoiceManager(
                 }
 
                 override fun onError(error: Int) {
-                    if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                        onStatus("⚠️ Mic cód $error | Fale SALVAR")
+                    val delay = when (error) {
+                        10 -> 10000L // Aguarda 10s se o sistema pedir pausa (ERROR_TOO_MANY_REQUESTS)
+                        11 -> 3000L
+                        else -> 2500L
                     }
-                    scheduleRestart(if (error == 11) 1500L else 500L)
+                    if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        onStatus("⚠️ Mic cód $error | Aguardando...")
+                    }
+                    scheduleRestart(delay)
                 }
 
                 override fun onBeginningOfSpeech() {}
@@ -109,7 +118,7 @@ class VoiceManager(
             sr.startListening(intent)
         } catch (e: Exception) {
             onStatus("⚠️ Erro voz: ${e.message}")
-            scheduleRestart(1000L)
+            scheduleRestart(3000L)
         }
     }
 
