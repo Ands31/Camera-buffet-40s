@@ -96,7 +96,7 @@ class MainActivity : AppCompatActivity() {
         val btnConfig = TextView(this).apply {
             text = "⚙"
             setTextColor(Color.WHITE)
-            textSize = 22f
+            textSize = 20f
             setPadding(dp(12), dp(6), dp(12), dp(6))
             background = GradientDrawable().apply {
                 setColor(0x66000000)
@@ -107,11 +107,28 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val btnFechar = TextView(this).apply {
+            text = "✕"
+            setTextColor(Color.WHITE)
+            textSize = 18f
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            background = GradientDrawable().apply {
+                setColor(0xAA991B1B.toInt())
+                cornerRadius = dp(20).toFloat()
+            }
+            setOnClickListener {
+                encerrarAplicativoCompletamente()
+            }
+        }
+
         topBar.addView(btnFlash)
         topBar.addView(status, LinearLayout.LayoutParams(0, -2, 1f).apply {
             marginStart = dp(8); marginEnd = dp(8)
         })
         topBar.addView(btnConfig)
+        topBar.addView(btnFechar, LinearLayout.LayoutParams(-2, -2).apply {
+            marginStart = dp(8)
+        })
         root.addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
         val bottomBar = FrameLayout(this).apply {
@@ -139,7 +156,6 @@ class MainActivity : AppCompatActivity() {
         }
         thumbContainer.addView(thumbImage, FrameLayout.LayoutParams(-1, -1))
         thumbContainer.addView(playBadge, FrameLayout.LayoutParams(-1, -1))
-
         btnRecord = FrameLayout(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -193,6 +209,39 @@ class MainActivity : AppCompatActivity() {
             ActivityCompat.requestPermissions(this, perms, 1)
         } else {
             startAll()
+        }
+    }
+
+    private fun encerrarAplicativoCompletamente() {
+        try {
+            running = false
+            isCapturingLong = false
+            geracao++
+            handler.removeCallbacksAndMessages(null)
+
+            try { recording?.stop() } catch (_: Exception) {}
+            recording = null
+            chunks.forEach { it.delete() }
+            chunks.clear()
+
+            try {
+                speechRecognizer?.cancel()
+                speechRecognizer?.destroy()
+            } catch (_: Exception) {}
+            speechRecognizer = null
+
+            try {
+                camera?.cameraControl?.enableTorch(false)
+                ProcessCameraProvider.getInstance(this).get().unbindAll()
+            } catch (_: Exception) {}
+
+            stopService(Intent(this, BufferService::class.java))
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            finishAndRemoveTask()
+            android.os.Process.killProcess(android.os.Process.myPid())
+            System.exit(0)
         }
     }
 
