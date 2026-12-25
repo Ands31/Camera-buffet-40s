@@ -1,12 +1,16 @@
 package com.buffer40s
+
 import android.Manifest
 import android.content.*
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.media.*
 import android.net.Uri
 import android.os.*
 import android.speech.*
 import android.view.Gravity
+import android.view.View
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.*
@@ -23,177 +27,247 @@ import java.util.*
 class MainActivity : AppCompatActivity() {
     private lateinit var preview: PreviewView
     private lateinit var status: TextView
+    private lateinit var btnRecord: FrameLayout
+    private lateinit var recordInner: View
+    private lateinit var btnFlash: TextView
+
+    private var camera: Camera? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
+
     private var front = false
+    private var flashOn = false
     private val chunks = ArrayDeque<File>()
     private val handler = Handler(Looper.getMainLooper())
+
     private var running = false
+    private var isCapturingLong = false
+    private var currentRecordingFile: File? = null
     private var geracao = 0
-    private var ultimoSave = 0L
+    private var ultimoComando = 0L
 
     private fun prefs() = getSharedPreferences("config", MODE_PRIVATE)
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
         front = prefs().getBoolean("frontal", false)
-        val root = FrameLayout(this)
-        preview = PreviewView(this)
-        root.addView(preview)
-        status = TextView(this).apply { text="Pedindo permissões..."; setTextColor(-1); setBackgroundColor(0x88000000.toInt()); setPadding(24,12,24,12) }
-        root.addView(status, FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.CENTER_HORIZONTAL))
-        val bar = LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER }
-        val save = Button(this).apply { text="SALVAR 40s"; textSize=18f; setOnClickListener{ saveBuffer() } }
-        val flip = Button(this).apply { text="TROCAR CÂMERA"; setOnClickListener{
-            front=!front
-            prefs().edit().putBoolean("frontal", front).apply()
-            startCamera()
-        } }
-        val config = Button(this).apply { text="⚙"; textSize=20f; setOnClickListener{
-            startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
-        } }
-        bar.addView(save); bar.addView(flip); bar.addView(config)
-        root.addView(bar, FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
+
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        preview = PreviewView(this).apply {
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        }
+        root.addView(preview, FrameLayout.LayoutParams(-1, -1))
+
+        // Barra superior: Flash | Status | Configurações
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(24), dp(16), dp(12))
+        }
+
+        btnFlash = TextView(this).apply {
+            text = "⚡ OFF"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply {
+                setColor(0x66000000)
+                cornerRadius = dp(20).toFloat()
+            }
+            setOnClickListener { toggleFlash() }
+        }
+
+        status = TextView(this).apply {
+            text = "Iniciando..."
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply {
+                setColor(0x66000000)
+                cornerRadius = dp(20).toFloat()
+            }
+        }
+
+        val btnConfig = TextView(this).apply {
+            text = "⚙"
+            setTextColor(Color.WHITE)
+            textSize = 22f
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = GradientDrawable().apply {
+                setColor(0x66000000)
+                cornerRadius = dp(20).toFloat()
+            }
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+            }
+        }
+
+        topBar.addView(btnFlash)
+        topBar.addView(status, LinearLayout.LayoutParams(0, -2, 1f).apply {
+            marginStart = dp(8); marginEnd = dp(8)
+        })
+        topBar.addView(btnConfig)
+        root.addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+
+        // Barra inferior: Botão circular vermelho + Botão circular transparente
+        val bottomBar = FrameLayout(this).apply {
+            setPadding(dp(24), dp(16), dp(24), dp(36))
+        }
+
+        // Botão central: Círculo vermelho sem escrita
+        btnRecord = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(4), Color.WHITE)
+            }
+            setOnClickListener {
+                if (isCapturingLong) stopAndSaveRecording() else startLongRecording()
+            }
+        }
+        recordInner = View(this)
+        btnRecord.addView(recordInner, FrameLayout.LayoutParams(dp(58), dp(58), Gravity.CENTER))
+        updateRecordButtonUI()
+
+        // Botão lateral: Círculo transparente com borda branca para trocar câmera
+        val btnFlip = TextView(this).apply {
+            text = "↻"
+            textSize = 24f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x22FFFFFF)
+                setStroke(dp(2), Color.WHITE)
+            }
+            setOnClickListener {
+                if (isCapturingLong) {
+                    Toast.makeText(this@MainActivity, "Pare a gravação antes de trocar a câmera", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                front = !front
+                flashOn = false
+                updateFlashUI()
+                prefs().edit().putBoolean("frontal", front).apply()
+                startCamera()
+            }
+        }
+
+        bottomBar.addView(btnRecord, FrameLayout.LayoutParams(dp(74), dp(74), Gravity.CENTER))
+        bottomBar.addView(btnFlip, FrameLayout.LayoutParams(dp(52), dp(52), Gravity.END or Gravity.CENTER_VERTICAL))
+        root.addView(bottomBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+
         setContentView(root)
-        val perms = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
-        if (perms.any{ ContextCompat.checkSelfPermission(this,it)!=PackageManager.PERMISSION_GRANTED })
-            ActivityCompat.requestPermissions(this, perms, 1) else startAll()
+
+        val perms = arrayOf(
+            Manifest.permission.CAMERA,
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.POST_NOTIFICATIONS
+        )
+        if (perms.any { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }) {
+            ActivityCompat.requestPermissions(this, perms, 1)
+        } else {
+            startAll()
+        }
     }
-    override fun onRequestPermissionsResult(r:Int,p:Array<out String>,g:IntArray){ super.onRequestPermissionsResult(r,p,g); startAll() }
-    override fun onResume(){ super.onResume(); front = prefs().getBoolean("frontal", front) }
-    private fun startAll(){
-        try{ startForegroundService(Intent(this, BufferService::class.java)) }catch(e:Exception){}
-        startCamera(); startVoice()
+
+    private fun updateRecordButtonUI() {
+        recordInner.background = GradientDrawable().apply {
+            if (isCapturingLong) {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.RED)
+            } else {
+                shape = GradientDrawable.OVAL
+                setColor(Color.RED)
+            }
+        }
+        val lp = recordInner.layoutParams as FrameLayout.LayoutParams
+        val size = if (isCapturingLong) dp(32) else dp(58)
+        lp.width = size
+        lp.height = size
+        recordInner.layoutParams = lp
     }
-    private fun startCamera(){
+
+    private fun toggleFlash() {
+        val cam = camera ?: return
+        if (!cam.cameraInfo.hasFlashUnit() || front) {
+            Toast.makeText(this, "Flash indisponível nesta câmera", Toast.LENGTH_SHORT).show()
+            return
+        }
+        flashOn = !flashOn
+        cam.cameraControl.enableTorch(flashOn)
+        updateFlashUI()
+    }
+
+    private fun updateFlashUI() {
+        btnFlash.text = if (flashOn) "⚡ ON" else "⚡ OFF"
+        (btnFlash.background as? GradientDrawable)?.setColor(if (flashOn) 0xAAFFA000.toInt() else 0x66000000)
+    }
+
+    override fun onRequestPermissionsResult(r: Int, p: Array<out String>, g: IntArray) {
+        super.onRequestPermissionsResult(r, p, g)
+        startAll()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val novaFront = prefs().getBoolean("frontal", front)
+        if (novaFront != front) {
+            front = novaFront
+            if (running && !isCapturingLong) startCamera()
+        }
+    }
+
+    private fun startAll() {
+        try { startForegroundService(Intent(this, BufferService::class.java)) } catch (_: Exception) {}
+        startCamera()
+        startVoice()
+    }
+
+    private fun getSelectedQuality(): Quality {
+        return when (prefs().getString("qualidade", "720p")) {
+            "480p" -> Quality.SD
+            "1080p" -> Quality.FHD
+            else -> Quality.HD
+        }
+    }
+
+    private fun getBufferSeconds(): Int {
+        return prefs().getInt("buffer_segundos", 40)
+    }
+
+    private fun startCamera() {
         val minhaGeracao = ++geracao
-        running=false
+        running = false
+        isCapturingLong = false
+        updateRecordButtonUI()
         handler.removeCallbacksAndMessages(null)
-        try{ recording?.stop() }catch(e:Exception){}
-        recording=null
-        chunks.forEach{ it.delete() }; chunks.clear()
-        status.text="Trocando câmera..."
+        try { recording?.stop() } catch (_: Exception) {}
+        recording = null
+        chunks.forEach { it.delete() }
+        chunks.clear()
+        status.text = "Preparando câmera..."
+
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
-            if(minhaGeracao != geracao) return@addListener
+            if (minhaGeracao != geracao) return@addListener
             val provider = future.get()
-            val prev = Preview.Builder().build().also{ it.setSurfaceProvider(preview.surfaceProvider) }
-            val recorder = Recorder.Builder().setQualitySelector(QualitySelector.from(Quality.HD)).build()
+            val prev = Preview.Builder().build().also { it.setSurfaceProvider(preview.surfaceProvider) }
+            val recorder = Recorder.Builder()
+                .setQualitySelector(QualitySelector.from(getSelectedQuality(), FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
+                .build()
             videoCapture = VideoCapture.withOutput(recorder)
-            val selector = if(front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-            try{
+            val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+
+            try {
                 provider.unbindAll()
-                provider.bindToLifecycle(this, selector, prev, videoCapture)
-                val cmd = prefs().getString("comando","salvar")
-                status.text="Buffer ativo: fale ${cmd?.uppercase()} ou toque no botão"
-                running=true
-                handler.postDelayed({ if(minhaGeracao==geracao) nextChunk(minhaGeracao) }, 800)
-            }catch(e:Exception){ status.text="Erro câmera: ${e.message}" }
-        }, ContextCompat.getMainExecutor(this))
-    }
-    private fun nextChunk(minhaGeracao:Int){
-        if(!running || minhaGeracao != geracao) return
-        val vc = videoCapture ?: return
-        val file = File(cacheDir, "chunk_${System.currentTimeMillis()}.mp4")
-        val opts = FileOutputOptions.Builder(file).build()
-        var rec = vc.output.prepareRecording(this, opts)
-        if(ContextCompat.checkSelfPermission(this,Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
-            rec = rec.withAudioEnabled()
-        recording = rec.start(ContextCompat.getMainExecutor(this)){ e ->
-            if(e is VideoRecordEvent.Finalize){
-                if(minhaGeracao != geracao){ file.delete(); return@start }
-                if(file.exists() && file.length()>1000){
-                    chunks.addLast(file)
-                    while(chunks.size>8) chunks.removeFirst().delete()
-                    status.text="Buffer: ${chunks.size*5}s guardados"
+                camera = provider.bindToLifecycle(this, selector, prev, videoCapture)
+                if (flashOn && camera?.cameraInfo?.hasFlashUnit() == true) {
+                    camera?.cameraControl?.enableTorch(true)
                 }
-                if(running) nextChunk(minhaGeracao)
-            }
-        }
-        handler.postDelayed({ if(minhaGeracao==geracao) try{ recording?.stop() }catch(e:Exception){} }, 5000)
-    }
-    private fun saveBuffer(){
-        if(System.currentTimeMillis()-ultimoSave < 3000) return
-        ultimoSave = System.currentTimeMillis()
-        if(chunks.isEmpty()){ Toast.makeText(this,"Aguarde gravar alguns segundos",Toast.LENGTH_SHORT).show(); return }
-        val list = chunks.toList()
-        status.text="Salvando últimos ${list.size*5}s..."
-        Thread{
-            try{
-                val nome = "buffer40s_${System.currentTimeMillis()}.mp4"
-                val out = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), nome)
-                merge(list, out)
-                val pasta = prefs().getString("pasta", null)
-                if(pasta != null){
-                    val dir = DocumentFile.fromTreeUri(this, Uri.parse(pasta))
-                    val novo = dir?.createFile("video/mp4", nome)
-                    if(novo != null){
-                        contentResolver.openOutputStream(novo.uri)?.use{ o -> out.inputStream().use{ it.copyTo(o) } }
-                    }
-                }
-                runOnUiThread{ status.text="Salvo: $nome"; Toast.makeText(this,"Vídeo salvo",Toast.LENGTH_LONG).show() }
-            }catch(e:Exception){ runOnUiThread{ status.text="Erro ao salvar: ${e.message}" } }
-        }.start()
-    }
-    private fun merge(files:List<File>, out:File){
-        val muxer = MediaMuxer(out.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        val trackMap = mutableMapOf<Int,Int>()
-        var started=false; var offsetUs=0L
-        for(f in files){
-            val ex = MediaExtractor(); ex.setDataSource(f.absolutePath)
-            if(!started){
-                for(i in 0 until ex.trackCount) trackMap[i]=muxer.addTrack(ex.getTrackFormat(i))
-                muxer.start(); started=true
-            }
-            var maxPts=0L
-            for(i in 0 until ex.trackCount){
-                ex.selectTrack(i)
-                val buf = ByteBuffer.allocate(1024*1024)
-                val info = MediaCodec.BufferInfo()
-                while(true){
-                    val size = ex.readSampleData(buf,0)
-                    if(size<0) break
-                    info.offset=0; info.size=size; info.flags=ex.sampleFlags
-                    info.presentationTimeUs = offsetUs + ex.sampleTime
-                    if(ex.sampleTime>maxPts) maxPts=ex.sampleTime
-                    muxer.writeSampleData(trackMap[i]!!, buf, info)
-                    ex.advance()
-                }
-                ex.unselectTrack(i)
-            }
-            offsetUs += maxPts + 40000
-            ex.release()
-        }
-        muxer.stop(); muxer.release()
-    }
-    private fun startVoice(){
-        if(!SpeechRecognizer.isRecognitionAvailable(this)) return
-        val sr = SpeechRecognizer.createSpeechRecognizer(this)
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply{
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-        }
-        sr.setRecognitionListener(object: RecognitionListener{
-            override fun onResults(b:Bundle?){ check(b); restart() }
-            override fun onPartialResults(b:Bundle?){
-                // Sensibilidade alta aceita resultado parcial, baixa só o final
-                if(prefs().getInt("sensibilidade",50) >= 50) check(b)
-            }
-            override fun onError(e:Int){ restart() }
-            fun check(b:Bundle?){
-                val t = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.joinToString(" ")?.lowercase() ?: return
-                val cmd = prefs().getString("comando","salvar")?.lowercase() ?: "salvar"
-                if(cmd.isNotBlank() && t.contains(cmd)) saveBuffer()
-            }
-            fun restart(){ handler.postDelayed({ try{ sr.startListening(intent) }catch(e:Exception){} }, 700) }
-            override fun onReadyForSpeech(p:Bundle?){}
-            override fun onBeginningOfSpeech(){}
-            override fun onRmsChanged(r:Float){}
-            override fun onBufferReceived(b:ByteArray?){}
-            override fun onEndOfSpeech(){}
-            override fun onEvent(t:Int,p:Bundle?){}
-        })
-        try{ sr.startListening(intent) }catch(e:Exception){}
-    }
-}
+                val bufSec = getBufferSeconds()
+                status.text = "Buffer ${bufSec}s ativo"
+                running = true
