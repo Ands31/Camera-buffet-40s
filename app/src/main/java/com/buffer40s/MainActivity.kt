@@ -1,5 +1,4 @@
 package com.buffer40s
-
 import android.Manifest
 import android.content.*
 import android.content.pm.PackageManager
@@ -42,7 +41,6 @@ class MainActivity : AppCompatActivity() {
 
     private var running = false
     private var isCapturingLong = false
-    private var currentRecordingFile: File? = null
     private var geracao = 0
     private var ultimoComando = 0L
 
@@ -59,7 +57,6 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(preview, FrameLayout.LayoutParams(-1, -1))
 
-        // Barra superior: Flash | Status | Configurações
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -111,12 +108,10 @@ class MainActivity : AppCompatActivity() {
         topBar.addView(btnConfig)
         root.addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
-        // Barra inferior: Botão circular vermelho + Botão circular transparente
         val bottomBar = FrameLayout(this).apply {
             setPadding(dp(24), dp(16), dp(24), dp(36))
         }
 
-        // Botão central: Círculo vermelho sem escrita
         btnRecord = FrameLayout(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -130,8 +125,6 @@ class MainActivity : AppCompatActivity() {
         recordInner = View(this)
         btnRecord.addView(recordInner, FrameLayout.LayoutParams(dp(58), dp(58), Gravity.CENTER))
         updateRecordButtonUI()
-
-        // Botão lateral: Círculo transparente com borda branca para trocar câmera
         val btnFlip = TextView(this).apply {
             text = "↻"
             textSize = 24f
@@ -235,9 +228,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun getBufferSeconds(): Int {
-        return prefs().getInt("buffer_segundos", 40)
-    }
+    private fun getBufferSeconds(): Int = prefs().getInt("buffer_segundos", 40)
 
     private fun startCamera() {
         val minhaGeracao = ++geracao
@@ -268,6 +259,198 @@ class MainActivity : AppCompatActivity() {
                 if (flashOn && camera?.cameraInfo?.hasFlashUnit() == true) {
                     camera?.cameraControl?.enableTorch(true)
                 }
-                val bufSec = getBufferSeconds()
-                status.text = "Buffer ${bufSec}s ativo"
+                status.text = "Buffer ${getBufferSeconds()}s ativo"
                 running = true
+                handler.postDelayed({ if (minhaGeracao == geracao) startNextSegment(minhaGeracao) }, 500)
+            } catch (e: Exception) {
+                status.text = "Erro câmera: ${e.message}"
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+    private fun startNextSegment(minhaGeracao: Int) {
+        if (!running || minhaGeracao != geracao) return
+        val vc = videoCapture ?: return
+        val file = File(cacheDir, "seg_${System.currentTimeMillis()}.mp4")
+        val opts = FileOutputOptions.Builder(file).build()
+        var rec = vc.output.prepareRecording(this, opts)
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            rec = rec.withAudioEnabled()
+        }
+
+        recording = rec.start(ContextCompat.getMainExecutor(this)) { e ->
+            if (e is VideoRecordEvent.Finalize) {
+                if (minhaGeracao != geracao) {
+                    file.delete()
+                    return@start
+                }
+                if (file.exists() && file.length() > 1000) {
+                    chunks.addLast(file)
+                }
+                if (isCapturingLong) {
+                    finalizeAndExportVideo()
+                } else {
+                    val maxChunks = Math.max(1, Math.ceil(getBufferSeconds() / 10.0).toInt())
+                    while (chunks.size > maxChunks) {
+                        chunks.removeFirst().delete()
+                    }
+                    val guardado = minOf(getBufferSeconds(), chunks.size * 10)
+                    status.text = "Buffer: ${guardado}s prontos"
+                    if (running) startNextSegment(minhaGeracao)
+                }
+            }
+        }
+
+        handler.postDelayed({
+            if (minhaGeracao == geracao && !isCapturingLong) {
+                try { recording?.stop() } catch (_: Exception) {}
+            }
+        }, 10000L)
+    }
+
+    private fun startLongRecording() {
+        if (isCapturingLong || !running) return
+        if (System.currentTimeMillis() - ultimoComando < 1500) return
+        ultimoComando = System.currentTimeMillis()
+
+        isCapturingLong = true
+        updateRecordButtonUI()
+        status.text = "● GRAVANDO (+${getBufferSeconds()}s)..."
+        Toast.makeText(this, "Gravando! Fale PARAR ou toque no botão para salvar", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun stopAndSaveRecording() {
+        if (!isCapturingLong) return
+        if (System.currentTimeMillis() - ultimoComando < 1500) return
+        ultimoComando = System.currentTimeMillis()
+
+        status.text = "Finalizando vídeo..."
+        try {
+            recording?.stop()
+        } catch (_: Exception) {
+            finalizeAndExportVideo()
+        }
+    }
+
+    private fun finalizeAndExportVideo() {
+        val list = chunks.toList()
+        chunks.clear()
+        isCapturingLong = false
+        updateRecordButtonUI()
+
+        if (list.isEmpty()) {
+            status.text = "Nada gravado"
+            if (running) startNextSegment(geracao)
+            return
+        }
+
+        status.text = "Salvando vídeo..."
+        Thread {
+            try {
+                val nome = "buffer_${System.currentTimeMillis()}.mp4"
+                val out = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), nome)
+                merge(list, out)
+                list.forEach { it.delete() }
+
+                val pasta = prefs().getString("pasta", null)
+                if (pasta != null) {
+                    val dir = DocumentFile.fromTreeUri(this, Uri.parse(pasta))
+                    val novo = dir?.createFile("video/mp4", nome)
+                    if (novo != null) {
+                        contentResolver.openOutputStream(novo.uri)?.use { o ->
+                            out.inputStream().use { it.copyTo(o) }
+                        }
+                    }
+                }
+                runOnUiThread {
+                    status.text = "Salvo: $nome"
+                    Toast.makeText(this, "Vídeo salvo com sucesso!", Toast.LENGTH_LONG).show()
+                    if (running) startNextSegment(geracao)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    status.text = "Erro ao salvar: ${e.message}"
+                    if (running) startNextSegment(geracao)
+                }
+            }
+        }.start()
+    }
+
+    private fun merge(files: List<File>, out: File) {
+        val muxer = MediaMuxer(out.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val trackMap = mutableMapOf<Int, Int>()
+        var started = false
+        var offsetUs = 0L
+
+        for (f in files) {
+            val ex = MediaExtractor()
+            ex.setDataSource(f.absolutePath)
+            if (!started) {
+                for (i in 0 until ex.trackCount) {
+                    trackMap[i] = muxer.addTrack(ex.getTrackFormat(i))
+                }
+                muxer.start()
+                started = true
+            }
+            var maxPts = 0L
+            for (i in 0 until ex.trackCount) {
+                ex.selectTrack(i)
+                val buf = ByteBuffer.allocate(1024 * 1024)
+                val info = MediaCodec.BufferInfo()
+                while (true) {
+                    val size = ex.readSampleData(buf, 0)
+                    if (size < 0) break
+                    info.offset = 0
+                    info.size = size
+                    info.flags = ex.sampleFlags
+                    info.presentationTimeUs = offsetUs + ex.sampleTime
+                    if (ex.sampleTime > maxPts) maxPts = ex.sampleTime
+                    muxer.writeSampleData(trackMap[i]!!, buf, info)
+                    ex.advance()
+                }
+                ex.unselectTrack(i)
+            }
+            offsetUs += maxPts + 33333L
+            ex.release()
+        }
+        muxer.stop()
+        muxer.release()
+    }
+
+    private fun startVoice() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) return
+        val sr = SpeechRecognizer.createSpeechRecognizer(this)
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        }
+        sr.setRecognitionListener(object : RecognitionListener {
+            override fun onResults(b: Bundle?) { check(b); restart() }
+            override fun onPartialResults(b: Bundle?) {
+                if (prefs().getInt("sensibilidade", 50) >= 50) check(b)
+            }
+            override fun onError(e: Int) { restart() }
+            fun check(b: Bundle?) {
+                val t = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.joinToString(" ")?.lowercase() ?: return
+                val cmdIniciar = prefs().getString("comando", "salvar")?.lowercase() ?: "salvar"
+                val cmdParar = prefs().getString("comando_parar", "parar")?.lowercase() ?: "parar"
+
+                if (!isCapturingLong && cmdIniciar.isNotBlank() && t.contains(cmdIniciar)) {
+                    startLongRecording()
+                } else if (isCapturingLong && cmdParar.isNotBlank() && t.contains(cmdParar)) {
+                    stopAndSaveRecording()
+                }
+            }
+            fun restart() {
+                handler.postDelayed({ try { sr.startListening(intent) } catch (_: Exception) {} }, 800)
+            }
+            override fun onReadyForSpeech(p: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(r: Float) {}
+            override fun onBufferReceived(b: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onEvent(t: Int, p: Bundle?) {}
+        })
+        try { sr.startListening(intent) } catch (_: Exception) {}
+    }
+}
